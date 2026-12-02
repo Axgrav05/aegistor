@@ -1,0 +1,18 @@
+{
+  "name": "@aegistor/ocr-adapters",
+  "version": "0.1.0",
+  "description": "Pluggable OCR adapters (manual, Tesseract, local command helper) with a shared rows-of-fragments result shape.",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "Apache-2.0"
+}

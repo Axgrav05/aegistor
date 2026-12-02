@@ -1,0 +1,13 @@
+{
+  "name": "@aegistor/mcp-bridge",
+  "version": "0.0.0",
+  "description": "Local MCP server (stdio) that enforces policy and writes a hash-chained audit log",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": { "node": ">=22" },
+  "license": "Apache-2.0"
+}

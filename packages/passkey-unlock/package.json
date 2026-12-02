@@ -1,0 +1,12 @@
+{
+  "name": "@aegistor/passkey-unlock",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": "./src/index.js",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "license": "Apache-2.0"
+}

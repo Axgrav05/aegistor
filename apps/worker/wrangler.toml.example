@@ -1,0 +1,48 @@
+# Example only. Copy to wrangler.toml and fill in YOUR values. Never commit secrets.
+# Set the token secret with:  wrangler secret put TOKEN_SECRET   (>= 32 random chars)
+name = "aegistor-worker"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[[kv_namespaces]]
+binding = "AEGISTOR_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Production: use D1 (atomic CAS). Apply D1_SCHEMA from src/d1-adapter.js with `wrangler d1 execute`.
+# [[d1_databases]]
+# binding = "AEGISTOR_D1"
+# database_name = "aegistor"
+# database_id = "REPLACE_WITH_D1_ID"
+
+# Same-origin static web app (Workers static assets). Build apps/web first so ../web/dist exists.
+# Non-/v1 GET/HEAD go to env.ASSETS; /v1/* is always handled by the Worker code and never falls through to assets.
+# The Worker adds CSP (connect-src 'self'), HSTS, nosniff, COOP, frame denial etc. to static responses itself.
+# If the binding is absent, non-/v1 GET/HEAD return 404 and other methods 405.
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+
+[vars]
+# Comma-separated exact origins allowed by CORS. Empty = deny all browser origins.
+ALLOWED_ORIGINS = "https://app.example.com"
+HISTORY_LIMIT = "50"
+MAX_STATE_BYTES = "5242880"
+MAX_FILE_BYTES = "10485760"
+MAX_FILES = "10000"
+MAX_TOTAL_FILE_BYTES = "1073741824"
+TOKEN_AUD = "aegistor"
+TOKEN_ISS = "aegistor"
+
+# Declared-agent (Web Bot Auth) configuration. Put these in [vars] or as secrets.
+# AGENT_KEYS: JSON allowlist, signatureAgent origin (https) -> keys. Unset/empty = every signed request is rejected (401).
+#   publicKey: Ed25519 public JWK {kty:"OKP", crv:"Ed25519", x}. expires: REQUIRED, epoch seconds or ISO-8601; expired keys are rejected.
+#   Malformed JSON/shape also fails closed. Example:
+#   AGENT_KEYS = '{"https://agent.example":[{"keyid":"k1","publicKey":{"kty":"OKP","crv":"Ed25519","x":"<43-char base64url>"},"expires":"2027-01-01T00:00:00Z"}]}'
+# PUBLIC_URL: external origin (optionally with path prefix, no query) used as the base of the signed @target-uri
+#   when a proxy changes the URL the Worker sees. Unset = use request.url. Invalid value fails signed requests closed.
+#   PUBLIC_URL = "https://aegistor.example.com"
+# Signed PUT/POST/PATCH requests must cover a sha-256 Content-Digest matching the body, else 401.
+# With the D1 binding above, signature replay protection is shared across instances (table "replay" is part of D1_SCHEMA;
+# re-apply D1_SCHEMA, it is idempotent). Without D1 the replay cache is per-isolate memory.
+# Human classification: mint the device token with claim role = "user" (signToken({sub, scope, role: "user"}, secret)).
+#   Missing role or role "agent" = agent. Only unsigned requests with a role "user" token are classified user.

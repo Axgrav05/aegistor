@@ -1,0 +1,16 @@
+{
+  "name": "@aegistor/agent-policy",
+  "version": "0.1.0",
+  "description": "Agent access policy validation, evaluation, rate limiting and templates for Aegistor",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "src/index.js",
+  "exports": "./src/index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

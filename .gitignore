@@ -1,0 +1,29 @@
+# local planning docs (never committed)
+.docs/
+
+# real user data, never ship
+*.db
+*.db-*
+ledger.db*
+receipts/
+backups/
+LedgerBackups/
+*.sqlite*
+
+# secrets / local config
+.env
+.env.*
+.dev.vars
+*.pem
+*.key
+secrets/
+wrangler.toml.local
+
+# build / deps / OS
+node_modules/
+dist/
+.wrangler/
+.DS_Store
+apps/worker/wrangler.toml
+.wrangler/
+.dev.vars

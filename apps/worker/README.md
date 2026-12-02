@@ -1,0 +1,80 @@
+# @aegistor/worker
+
+Ciphertext-only storage backend (Cloudflare module Worker). It never sees keys or plaintext
+and never parses or renders stored content. Zero dependencies, Node 22 for tests.
+
+License: TBD (see LICENSING.md). `package.json` is `UNLICENSED` until decided.
+
+## Run tests
+`npm test` (runs `node --test "test/*.test.js"`; Node 22 does not accept a bare directory argument).
+Tests call the handler directly; no server or network.
+
+## API (all under /v1, JSON errors `{error:{code,message}}`)
+| Route | Notes |
+|---|---|
+| `GET /v1/state` | Opaque envelope `{v,alg,iv,ct}`; `ETag: "<rev>"` |
+| `PUT /v1/state` | `If-Match: "<rev>"` required (`"0"` to create). 428 missing, 400 malformed, 409 stale (body: `rev` only), 413 too large, 422 bad envelope |
+| `GET /v1/history` | Last N (default 50) revisions: rev, size, timestamp only |
+| `PUT/GET/DELETE /v1/files/<id>` | Opaque blob, id `^[A-Za-z0-9_-]{16,64}$` matched on the raw segment, served as `application/octet-stream` + `attachment` |
+| `GET /v1/devices` | id, label, wrapped-DEK blob (opaque) |
+| `PUT/DELETE /v1/devices/<id>` | Register `{label, wrapped}`; DELETE revokes (writes a revocation marker, tokens stop verifying, id cannot be reused) |
+
+Scopes: `ro` (reads), `rw` (+state/files writes), `admin` (+device management).
+
+## Auth
+`verifyToken(request, env, {storage, now})` is injectable via `createHandler({verifyToken})`.
+Default: `Bearer <b64url(payload)>.<b64url(HMAC-SHA256)>`, payload `{sub, exp, scope, aud, iss, kid}`, secret `TOKEN_SECRET`
+(>= 32 chars, set with `wrangler secret put`). WebCrypto verify (constant time), expiry required,
+lifetime capped at 24h server-side, revocation list checked. Mint tokens out of band with `signToken`
+(installer/CLI). First `admin` token bootstraps the first device.
+WebAuthn verification is FUTURE WORK: `src/webauthn.js` is a fail-closed stub.
+
+## Hardening
+Deny-by-default CORS (`ALLOWED_ORIGINS`, exact match, `*` ignored; browser origins not listed get 403),
+HSTS, nosniff, no-store, no-referrer, CSP `default-src 'none'`, per-route method allow-lists (405 + Allow),
+streamed body caps (`MAX_STATE_BYTES` 5 MiB, `MAX_FILE_BYTES` 10 MiB, devices 16 KiB), generic errors.
+Hooks: `rateLimit({ip, route, method}) -> {allowed, retryAfter?}` (runs before auth) and
+`audit({ts, device, route, method, status, bytes})` (route is the template, never ids or bodies).
+
+## Storage
+Interface in `src/storage.js` (`get/put/delete/list`, revision CAS via `expectedRev`, plus atomic-where-possible
+`putDevice` / `revokeDevice`). `createHandler` accepts any adapter (or a raw D1 / KV binding): default is
+`env.AEGISTOR_D1` if bound, else `env.AEGISTOR_KV`.
+- `src/d1-adapter.js` (PRODUCTION): CAS is one atomic `UPDATE ... WHERE key = ? AND rev = ?` (checks `meta.changes`);
+  `putDevice` checks the revoked marker inside its single INSERT; `revokeDevice` is one `batch` transaction.
+  Apply `D1_SCHEMA` once. Tested against a fake D1 backed by real SQLite (`test/helpers-d1.js`), not real D1.
+- `src/kv-adapter.js`: **NOT SAFE FOR CONCURRENT WRITERS** (no CAS, eventually consistent; two PUTs with the same
+  If-Match can both succeed; revocation reads can be stale). Dev / single-writer only (`concurrencySafe === false`).
+- In-memory: tests and local dev.
+Production revocation state belongs in D1 or a Durable Object. Client-side AAD-bound revisions remain the rollback defence.
+A history write that fails after retries returns 503 `history_write_failed` (state is already committed; body carries `rev`).
+
+## Files, devices, tokens
+- Files: optional `If-Match` on PUT/DELETE (`"0"` = must not exist; 409 on mismatch, 400 malformed;
+  `REQUIRE_FILE_IF_MATCH=1` makes it mandatory, 428). Quotas `MAX_FILES` (10000), `MAX_TOTAL_FILE_BYTES` (1 GiB) -> 413
+  `quota_exceeded` (check is list-then-write, not atomic on KV).
+- `GET /v1/devices`: `admin` gets all; `ro`/`rw` get only their own entry.
+- Tokens carry `aud`, `iss`, `kid`; `TOKEN_AUD` / `TOKEN_ISS` (default `aegistor`) must match. `TOKEN_SECRETS` (JSON map kid ->
+  secret) enables rotation; `TOKEN_SECRET` is kid `default`. `signToken` defaults to a 15 min lifetime; verifier caps at 24 h
+  (`MAX_TOKEN_LIFETIME_SECONDS` can lower it). base64url is strict/canonical.
+
+## Static web app (same origin)
+`[assets] directory = "../web/dist", binding = "ASSETS"` (see wrangler.toml.example). Non-/v1 GET/HEAD are served from
+`env.ASSETS` (src/static.js) with CSP (`connect-src 'self'`, `frame-ancestors 'none'`), nosniff, no-referrer, X-Frame-Options DENY,
+COOP same-origin, Permissions-Policy (publickey-credentials-get/create self), HSTS; `Cache-Control: no-cache` for `/`, index.html, sw.js, manifest.
+`/v1` (any case or percent-encoded spelling) always stays with the API. Non-GET/HEAD off /v1 is 405; missing binding is 404;
+paths with `..`, `\`, NUL or bad encodings are 404 and never reach assets. Tested only with a fake ASSETS binding, not on real Workers
+(note: real assets may apply `html_handling`/redirects and its own headers; Worker headers override on the way out).
+
+## Known gaps
+No receipts R2 adapter (KV 25 MiB value limit applies), no per-user multi-tenancy (one state per deployment),
+no history restore endpoint, no WebAuthn, no padding of blobs. See `wrangler.toml.example`.
+
+## Declared agents (signed requests)
+- Requests with Signature headers must verify (401 otherwise) and still need a bearer token for scope.
+- Signed PUT/POST/PATCH must cover a sha-256 `Content-Digest` that matches the body bytes (`requireContentDigest`).
+- Keys come from `opts.resolveKey` or env `AGENT_KEYS` (JSON allowlist with required `expires`); unset fails closed.
+- `PUBLIC_URL` overrides the base used for `@target-uri` verification behind a proxy.
+- Replay cache: `opts.replayCache`, else D1-backed (`src/replay-store.js`, atomic `claim(key, ttlSeconds)`) when `AEGISTOR_D1` is bound, else per-isolate memory. Re-apply `D1_SCHEMA` to create the `replay` table.
+- Token claim `role: "user"` marks the human's device token; the default `isUser` classifies only unsigned requests with such a token as `user`. Absent or other role = agent.
+- Config details: `wrangler.toml.example`. Tested D1 behaviour is against the SQLite-backed fake only.

@@ -1,0 +1,14 @@
+{
+  "name": "@aegistor/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aegistor static browser app skeleton (zero dependencies, ES modules, logic tested with mocked browser APIs)",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "start": "node scripts/serve.js",
+    "build": "node scripts/build.js"
+  },
+  "engines": { "node": ">=22" },
+  "license": "UNLICENSED"
+}

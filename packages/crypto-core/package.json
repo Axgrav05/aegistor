@@ -1,0 +1,11 @@
+{
+  "name": "@aegistor/crypto-core",
+  "version": "0.1.0",
+  "description": "Aegistor key hierarchy, AES-256-GCM envelopes, AAD binding, per-file keys, DEK rotation (WebCrypto only)",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": { ".": "./src/index.js" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "license": "Apache-2.0"
+}

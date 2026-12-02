@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: UNLICENSED
+// Plain-DOM glue. NOT covered by automated tests and NOT verified in a real browser. All rendering uses
+// textContent / value (never innerHTML). Logic lives in the tested modules.
+import { createApp } from './app.js';
+import { readWorkerOrigin } from './config.js';
+import { registerServiceWorker, showUpdatePrompt } from './sw-register.js';
+
+const root = document.getElementById('app');
+const el = (tag, props = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === 'onclick') n.addEventListener('click', v); else n[k] = v; }
+  n.append(...kids);
+  return n;
+};
+const fmt = (c) => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toFixed(2);
+const toCents = (s) => { const m = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(s.trim()); return m ? (m[1] ? -1 : 1) * (Number(m[2]) * 100 + Number((m[3] ?? '').padEnd(2, '0') || 0)) : NaN; };
+
+const app = createApp({
+  storage: window.localStorage,
+  credentials: navigator.credentials,
+  fetchFn: (...a) => window.fetch(...a),
+  workerOrigin: readWorkerOrigin(document),
+  rpId: location.hostname,
+  onLocked: (info) => render(`Locked (${info.reason})${info.unsyncedChanges ? '; unsynced changes were discarded' : ''}.`),
+});
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => app.activity());
+document.addEventListener('visibilitychange', () => { if (document.hidden) app.lock('hidden'); });
+window.addEventListener('pagehide', () => app.lock('pagehide'));
+
+const show = (...nodes) => root.replaceChildren(...nodes);
+const err = (e) => el('p', { className: 'error', textContent: `${e?.name ?? 'Error'}: ${e?.code ?? ''} ${e?.message ?? ''}` });
+
+async function render(note) {
+  if (app.status === 'no-vault') return onboardingView(note);
+  if (app.status === 'locked') return unlockView(note);
+  return mainView(note);
+}
+
+function onboardingView(note) {
+  const pass = el('input', { type: 'password', placeholder: 'optional passphrase (12+ chars)', autocomplete: 'new-password' });
+  const pk = el('input', { type: 'checkbox' });
+  const out = el('div');
+  const go = async () => {
+    try {
+      const ob = await app.beginOnboarding({ passphrase: pass.value || undefined, passkey: pk.checked });
+      const typed = el('input', { placeholder: 'retype recovery key', autocomplete: 'off' });
+      const key = el('pre', { textContent: ob.recoveryKey.take() }); // shown once
+      const status = el('p', { textContent: `Passkey: ${ob.passkey.enrolled ? 'enrolled' : ob.passkey.reason}` });
+      show(el('h1', { textContent: 'Save your recovery key' }), key, status, typed,
+        el('button', { textContent: 'I saved it', onclick: async () => { try { key.textContent = ''; await ob.confirm(typed.value); render(); } catch (e) { status.replaceWith(err(e)); } } }));
+    } catch (e) { out.replaceChildren(err(e)); }
+  };
+  show(el('h1', { textContent: 'Set up Aegistor' }), note ? el('p', { textContent: note }) : '', pass,
+    el('label', {}, pk, ' also enroll a passkey'), el('button', { textContent: 'Create vault', onclick: go }), out);
+}
+
+function unlockView(note) {
+  const rk = el('input', { placeholder: 'recovery key', autocomplete: 'off' });
+  const pw = el('input', { type: 'password', placeholder: 'passphrase', autocomplete: 'current-password' });
+  const token = el('input', { type: 'password', placeholder: 'worker token (memory only)', autocomplete: 'off' });
+  const out = el('div');
+  const go = async (usePasskey) => {
+    try {
+      app.setToken(token.value);
+      await app.unlock({ usePasskey, recoveryKey: rk.value || undefined, passphrase: pw.value || undefined });
+      rk.value = pw.value = token.value = '';
+      render();
+    } catch (e) { out.replaceChildren(err(e)); }
+  };
+  show(el('h1', { textContent: 'Unlock' }), note ? el('p', { textContent: note }) : '',
+    ...(app.usingWorker ? [token] : []), rk, pw,
+    ...(app.methods.passkey ? [el('button', { textContent: 'Unlock with passkey', onclick: () => go(true) })] : []),
+    el('button', { textContent: 'Unlock', onclick: () => go(false) }), out);
+}
+
+function mainView(note) {
+  const list = el('ul');
+  for (const e of app.list()) list.append(el('li', { textContent: `${e.date} ${e.description} ${fmt(e.amountCents)}${e.receipt ? ' (receipt)' : ''}` }));
+  const date = el('input', { type: 'date' });
+  const desc = el('input', { placeholder: 'description' });
+  const amt = el('input', { placeholder: '12.34', inputMode: 'decimal' });
+  const out = el('p', { textContent: note ?? '' });
+  const add = el('button', { textContent: 'Add expense', onclick: async () => {
+    try { const r = await app.add({ date: date.value, description: desc.value, amountCents: toCents(amt.value), category: 'other' }); out.textContent = `Saved (${r.sync.status}).`; render(out.textContent); } catch (e) { out.replaceChildren(err(e)); }
+  } });
+
+  // Receipt: parse proposes, the user must type the total themselves (nothing is prefilled or auto-saved).
+  const rtext = el('textarea', { rows: 6, placeholder: 'paste receipt text' });
+  const rbox = el('div');
+  const parse = el('button', { textContent: 'Parse receipt', onclick: () => {
+    try {
+      const d = app.parseReceipt(rtext.value);
+      const p = d.proposal;
+      const total = el('input', { placeholder: 'type the total you confirm, e.g. 12.34' });
+      const store = el('input', { placeholder: 'store' });
+      const rdate = el('input', { type: 'date' });
+      const info = el('p', { textContent: p ? `Parser suggests ${fmt(p.totalCents)} (${p.confidence}) from: ${p.evidenceLine}` : `Parser could not find a total (${d.abstain.reason}). Enter it manually.` });
+      rbox.replaceChildren(info, store, rdate, total, el('button', { textContent: 'Confirm total and save', onclick: async () => {
+        try {
+          const c = d.confirm({ confirmedTotalCents: toCents(total.value), userConfirmed: true, store: store.value, date: rdate.value, id: crypto.randomUUID(), fileRef: 'unattached:' + crypto.randomUUID() });
+          await app.saveConfirmedReceipt(c);
+          render('Receipt saved.');
+        } catch (e) { rbox.append(err(e)); }
+      } }));
+    } catch (e) { rbox.replaceChildren(err(e)); }
+  } });
+
+  show(el('h1', { textContent: 'Expenses' }), el('p', { textContent: `Total ${fmt(app.total())}` }), list,
+    el('fieldset', {}, el('legend', { textContent: 'Add' }), date, desc, amt, add),
+    el('fieldset', {}, el('legend', { textContent: 'Receipt' }), rtext, parse, rbox),
+    out, el('button', { textContent: 'Sync', onclick: async () => { try { await app.sync(); render('Synced.'); } catch (e) { out.replaceChildren(err(e)); } } }),
+    el('button', { textContent: 'Lock', onclick: () => app.lock() }));
+}
+
+app.init().then(() => render()).catch((e) => show(err(e)));
+
+registerServiceWorker({ navigator, reload: () => location.reload(), onUpdate: (accept) => showUpdatePrompt(document, accept) });

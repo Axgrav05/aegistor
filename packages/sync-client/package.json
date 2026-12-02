@@ -1,0 +1,21 @@
+{
+  "name": "@aegistor/sync-client",
+  "version": "0.1.0",
+  "description": "Syncs one opaque encrypted envelope with optimistic concurrency and rollback detection.",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src/"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@aegistor/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aegistor ciphertext-only storage backend (module Worker, zero dependencies)",
+  "main": "src/index.js",
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "engines": { "node": ">=22" },
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@aegistor/installer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aegistor installer: deploys your own instance to Cloudflare via the wrangler CLI (zero dependencies)",
+  "bin": { "aegistor-install": "bin/aegistor-install.js" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "engines": { "node": ">=22" },
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@aegistor/agent-identity",
+  "version": "0.1.0",
+  "description": "Verify Web Bot Auth style HTTP Message Signatures (RFC 9421) for declared agents",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": { ".": "./src/index.js" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "license": "Apache-2.0"
+}
