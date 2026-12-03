@@ -32,7 +32,7 @@ function harness({ answers = [], confirms = [], existing = [], fail = {}, nodeVe
     now: () => 1_800_000_000_000,
     random: (n) => Uint8Array.from({ length: n }, () => (seed++ * 37 + 11) & 255),
     out: (s) => h.out.push(s), err: (s) => h.err.push(s), secretOut: (s) => h.secretOut.push(s),
-    nodeVersion, paths: { root: ROOT, tmpdir: '/tmp' },
+    nodeVersion, paths: { root: ROOT },
   };
   h.deps = deps;
   h.go = (argv) => main(argv, deps);
@@ -98,29 +98,39 @@ test('--run --yes without --name is refused before any command', async () => {
 test('happy path: order of commands and cwd', async () => {
   const h = harness();
   assert.equal(await h.go(['--run', '--yes', '--name', 'myvault']), 0);
-  const seq = h.calls.map((c) => [c.cmd, ...c.args].join(' ').replace(/aegistor-schema-[\w-]+\.sql/, 'SCHEMA'));
+  const seq = h.calls.map((c) => [c.cmd, ...c.args].join(' ').replace(/--command .*$/, '--command SQL'));
   assert.deepEqual(seq, [
     'npx wrangler --version', 'npx wrangler whoami', 'npm run build',
     'npx wrangler d1 create myvault-db',
-    'npx wrangler d1 execute myvault-db --remote --file /tmp/SCHEMA',
+    'npx wrangler d1 execute myvault-db --remote --command SQL',
     'npx wrangler secret put TOKEN_SECRETS', 'npx wrangler deploy',
   ]);
   assert.equal(h.calls[2].cwd, `${ROOT}/apps/web`);
   assert.equal(h.calls[6].cwd, `${ROOT}/apps/worker`);
 });
 
-test('schema file contains D1_SCHEMA and is removed afterwards', async () => {
+test('schema is passed via --command as one line, no temp file', async () => {
   const h = harness();
   await h.go(['--run', '--yes', '--name', 'myvault']);
   const exec = h.calls.find((c) => c.args.includes('execute'));
-  const file = exec.args.at(-1);
-  assert.equal(h.removed.includes(file), true);
-  assert.equal(h.files.has(file), false);
-  // content check via a second run capturing writes
-  const writes = []; const h2 = harness(); const w = h2.deps.fs.writeFile;
-  h2.deps.fs.writeFile = async (p, c) => { writes.push([p, c]); return w(p, c); };
-  await h2.go(['--run', '--yes', '--name', 'myvault']);
-  assert.equal(writes.find(([p]) => p.endsWith('.sql'))[1], D1_SCHEMA);
+  assert.ok(!exec.args.includes('--file'));
+  assert.equal(exec.args.at(-2), '--command');
+  const sql = exec.args.at(-1);
+  assert.ok(!/[\n\r]/.test(sql));
+  assert.equal(sql, D1_SCHEMA.replace(/\s+/g, ' ').trim());
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS kv/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS replay/);
+  assert.match(sql, /CREATE INDEX/);
+  assert.match(sql, /;/);
+  assert.equal(h.files.has(exec.args.at(-1)), false);
+});
+
+test('dry run prints a truncated SQL summary, not the whole schema', async () => {
+  const h = harness();
+  await h.go([]);
+  assert.match(h.logs(), /--command "CREATE TABLE/);
+  assert.match(h.logs(), /chars of SQL/);
+  assert.ok(!h.logs().includes(D1_SCHEMA.replace(/\s+/g, ' ').trim()));
 });
 
 test('wrangler.toml content: bindings, assets, id, no secrets', async () => {
@@ -287,11 +297,10 @@ test('d1 create without parsable id: reports DB exists, gives resume hint', asyn
   assert.match(h.logs(), /d1 delete a-db/);
 });
 
-test('schema failure after create: lists created DB, cleans temp file, resume with --database-id', async () => {
+test('schema failure after create: lists created DB, resume with --database-id', async () => {
   const h = harness({ fail: { 'd1 execute': { code: 1, stdout: '', stderr: 'sql error' } } });
   assert.equal(await h.go(['--run', '--yes', '--name', 'a']), 1);
   assert.match(h.logs(), new RegExp(`--database-id ${UUID}`));
-  assert.equal(h.removed.length, 1);
   assert.equal(h.files.size, 0);
 });
 
@@ -299,7 +308,8 @@ test('--database-id skips d1 create but applies schema', async () => {
   const h = harness();
   assert.equal(await h.go(['--run', '--yes', '--name', 'a', '--database-id', UUID]), 0);
   assert.ok(!h.calls.some((c) => c.args.includes('create')));
-  assert.ok(h.calls.some((c) => c.args.includes('execute')));
+  const ex = h.calls.find((c) => c.args.includes('execute'));
+  assert.match(ex.args.at(-1), /CREATE TABLE IF NOT EXISTS kv/);
   assert.ok(h.files.get(`${ROOT}/apps/worker/wrangler.toml`).includes(UUID));
 });
 
@@ -331,7 +341,69 @@ test('runner throwing (ENOENT) is a clear failure', async () => {
 });
 
 test('buildCommands: no stdin value in argv, secret step documents stdin', () => {
-  const c = buildCommands({ worker: '/w', web: '/web', name: 'n', dbName: 'n-db', schemaFile: '/f' });
+  const c = buildCommands({ worker: '/w', web: '/web', name: 'n', dbName: 'n-db' });
   assert.deepEqual(c.secret.args, ['wrangler', 'secret', 'put', 'TOKEN_SECRETS']);
   assert.ok(c.secret.stdinNote);
+});
+
+const failBuild = (stdout, stderr = '') => harness({ fail: { 'npm run build': { code: 1, stdout, stderr } } });
+
+test('failure shows the LAST 25 lines of stdout+stderr (tail truncation, stderr kept)', async () => {
+  const stdout = Array.from({ length: 40 }, (_, i) => `out-${i}`).join('\n');
+  const h = failBuild(stdout, 'the real stderr error');
+  await h.go(['--run', '--yes', '--name', 'a']);
+  const log = h.err.join('\n');
+  assert.match(log, /the real stderr error/);
+  assert.match(log, /out-39/);
+  assert.match(log, /out-16/);
+  assert.ok(!/out-15\b/.test(log));
+  assert.ok(!/out-0\b/.test(log));
+});
+
+test('failure output strips ANSI color codes', async () => {
+  const h = failBuild('\x1b[31mX [ERROR]\x1b[0m bad thing \x1b[1;33mwarn\x1b[39m');
+  await h.go(['--run', '--yes', '--name', 'a']);
+  const log = h.err.join('\n');
+  assert.match(log, /X \[ERROR\] bad thing warn/);
+  assert.ok(!log.includes('\x1b'));
+});
+
+test('a secret in failing command output is redacted', async () => {
+  const h = harness();
+  const orig = h.deps.run;
+  h.deps.run = async (cmd, args, o) => {
+    if (args.includes('deploy')) return { code: 1, stdout: '', stderr: `boom ${extractSecret(h)} and ${JSON.parse(secretCall(h).input).k1}` };
+    return orig(cmd, args, o);
+  };
+  assert.equal(await h.go(['--run', '--yes', '--name', 'a']), 1);
+  const s = extractSecret(h);
+  assert.ok(!h.logs().includes(s));
+  assert.match(h.err.join('\n'), /boom \[REDACTED\]/);
+});
+
+test('hint: fetch failed -> network/VPN/proxy', async () => {
+  const h = failBuild('', 'TypeError: fetch failed');
+  await h.go(['--run', '--yes', '--name', 'a']);
+  assert.match(h.err.join('\n'), /Hint: .*VPN or proxy/);
+});
+
+test('hint: No such module "node:" -> nodejs_compat', async () => {
+  const h = failBuild('', 'No such module "node:crypto".');
+  await h.go(['--run', '--yes', '--name', 'a']);
+  assert.match(h.err.join('\n'), /Hint: .*nodejs_compat/);
+});
+
+test('hint: Authentication error -> npx wrangler login', async () => {
+  const h = failBuild('A request to the Cloudflare API failed. Authentication error [code: 10000]');
+  await h.go(['--run', '--yes', '--name', 'a']);
+  assert.match(h.err.join('\n'), /Hint: .*npx wrangler login/);
+});
+
+test('no hint when output matches nothing; no duplicate login hint in preflight', async () => {
+  const h = failBuild('', 'boom');
+  await h.go(['--run', '--yes', '--name', 'a']);
+  assert.ok(!h.err.join('\n').includes('Hint:'));
+  const h2 = harness({ whoami: 'You are not logged in' });
+  await h2.go(['--run', '--yes', '--name', 'a']);
+  assert.ok(!h2.err.join('\n').includes('Hint:'));
 });

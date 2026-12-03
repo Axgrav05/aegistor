@@ -124,7 +124,9 @@ export function createHandler(opts = {}) {
 
       // CORS: deny by default.
       const origin = request.headers.get('origin');
-      const cors = checkOrigin(origin, env);
+      let selfOrigin = url.origin;
+      try { if (env.PUBLIC_URL) selfOrigin = new URL(env.PUBLIC_URL).origin; } catch { /* keep request origin */ }
+      const cors = checkOrigin(origin, env, selfOrigin);
       if (cors.present && !cors.allowed) throw new HttpError(403, 'origin_denied', 'Origin not allowed');
       if (cors.present) extraHeaders = corsHeaders(origin, [...allowed, 'OPTIONS']);
       if (method === 'OPTIONS') {

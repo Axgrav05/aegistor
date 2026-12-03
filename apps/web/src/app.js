@@ -10,8 +10,20 @@ import { DEFAULT_AUTO_LOCK_MS, parseWorkerOrigin } from './config.js';
 export const RECORD_KEY = 'aegistor.vault';
 
 export class AppError extends Error {
-  /** @param {'LOCKED'|'ALREADY_SET_UP'|'NO_VAULT'} code */
+  /** @param {'LOCKED'|'ALREADY_SET_UP'|'NO_VAULT'|'TOKEN_MISSING'|'TOKEN_REJECTED'} code */
   constructor(code, message) { super(message); this.name = 'AppError'; this.code = code; }
+}
+
+export const TOKEN_MESSAGE = 'Worker token missing or rejected. Paste your token and try again.';
+export const UNLOCK_MESSAGE = 'Unlock failed. Check your recovery key, passphrase or passkey and try again.';
+const isUnauthorized = (e) => e?.code === 'UNAUTHORIZED';
+
+/** User-facing text for an error. Token problems are specific; every other unlock failure is one uniform message (no oracle). */
+export function describeUnlockError(e) {
+  if (e?.code === 'TOKEN_MISSING' || e?.code === 'TOKEN_REJECTED') return TOKEN_MESSAGE;
+  if (e?.code === 'LOCKED' || e?.code === 'NO_VAULT') return e.message;
+  if (e?.code === 'NETWORK') return 'Could not reach the worker. Check your connection and try again.';
+  return UNLOCK_MESSAGE;
 }
 
 /**
@@ -68,6 +80,7 @@ export function createApp(deps) {
     /** Onboarding step 1: see vault.startOnboarding. Step 2 is `finish.confirm(typedKey)`. */
     async beginOnboarding({ passphrase, passkey = false, passkeyLabel = 'This device', userName = 'Aegistor owner' } = {}) {
       if (record) throw new AppError('ALREADY_SET_UP', 'a vault already exists');
+      if (workerOrigin && !token) throw new AppError('TOKEN_MISSING', TOKEN_MESSAGE); // before anything is created
       const ob = await startOnboarding({
         userId, deviceId, passphrase, random,
         passkey: passkey && credentials ? { credentials, rpId, rpName: 'Aegistor', userName, label: passkeyLabel } : undefined,
@@ -80,7 +93,7 @@ export function createApp(deps) {
           const { session, record: rec } = await ob.confirm(typed);
           record = rec;
           openStore(session);
-          await store.load();
+          try { await store.load(); } catch (e) { closeStore(); autolock.stop(); throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; }
           return this.status;
         },
       };
@@ -90,12 +103,13 @@ export function createApp(deps) {
     async unlock({ usePasskey = false, recoveryKey, passphrase } = {}) {
       if (!record) throw new AppError('NO_VAULT', 'no vault');
       if (store) return 'unlocked';
+      if (workerOrigin && !token) throw new AppError('TOKEN_MISSING', TOKEN_MESSAGE);
       const { session, type } = await unlockVault({
         record, random, recoveryKey, passphrase,
         passkey: usePasskey && credentials ? { credentials, rpId } : undefined,
       });
       openStore(session);
-      try { await store.load(); } catch (e) { closeStore(); autolock.stop(); throw e; }
+      try { await store.load(); } catch (e) { closeStore(); autolock.stop(); throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; }
       return type;
     },
 

@@ -226,14 +226,94 @@ test('missing token with a configured worker fails closed (no silent local fallb
   const worker = mockWorkerFetch();
   const a = await setup({ worker, token: 'tok.abc' });
   a.app.lock();
-  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'UNAUTHORIZED' });
+  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' });
   assert.equal(a.app.status, 'locked');
   a.app.setToken('wrong.token');
-  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'UNAUTHORIZED' });
+  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_REJECTED' });
   a.app.setToken('tok.abc');
   await a.app.unlock({ recoveryKey: a.key });
   a.app.lock();
   const callsBefore = worker.log.length;
-  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'UNAUTHORIZED' }); // token was cleared by lock
+  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' }); // token was cleared by lock
   assert.equal(worker.log.length, callsBefore);
+});
+
+// ---- token UX ----
+import { describeUnlockError, TOKEN_MESSAGE, UNLOCK_MESSAGE } from '../src/app.js';
+
+test('unlock: missing or rejected worker token gives the specific token message and closes the store', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc' });
+  a.app.lock();
+  for (const t of [null, 'wrong.token']) {
+    a.app.setToken(t);
+    const e = await a.app.unlock({ recoveryKey: a.key }).catch((x) => x);
+    assert.equal(describeUnlockError(e), TOKEN_MESSAGE);
+    assert.equal(TOKEN_MESSAGE, 'Worker token missing or rejected. Paste your token and try again.');
+    assert.equal(a.app.status, 'locked');
+  }
+  a.app.setToken('tok.abc');
+  await a.app.unlock({ recoveryKey: a.key });
+  assert.equal(a.app.status, 'unlocked');
+});
+
+test('unlock: 403 from the worker also maps to the token message', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc' });
+  a.app.lock(); a.app.setToken('tok.abc');
+  const real = worker.fetch;
+  worker.fetch = async (u, i) => { await real(u, i); return new Response('{}', { status: 403 }); };
+  const app2 = createApp({ storage: a.storage, workerOrigin: WORKER, fetchFn: worker.fetch, sleep: async () => {}, setTimer: a.timers.setTimer, clearTimer: a.timers.clearTimer });
+  await app2.init(); app2.setToken('tok.abc');
+  const e = await app2.unlock({ recoveryKey: a.key }).catch((x) => x);
+  assert.equal(describeUnlockError(e), TOKEN_MESSAGE);
+  assert.equal(app2.status, 'locked');
+});
+
+test('unlock: wrong recovery key / passphrase stays uniform and never mentions the token, even with a valid token', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc', onboard: { passphrase: RK_SAMPLE_PASS } });
+  a.app.lock(); a.app.setToken('tok.abc');
+  const e1 = await a.app.unlock({ passphrase: 'wrong wrong wrong' }).catch((x) => x);
+  const e2 = await a.app.unlock({ recoveryKey: 'wrong' }).catch((x) => x);
+  assert.equal(describeUnlockError(e1), UNLOCK_MESSAGE);
+  assert.equal(describeUnlockError(e2), UNLOCK_MESSAGE);
+  assert.ok(!/token/i.test(UNLOCK_MESSAGE));
+  // wrong key AND bad token: token check comes first only because the token is absent; with a bad (present) token the key fails first
+  a.app.setToken('bad');
+  const e3 = await a.app.unlock({ passphrase: 'wrong wrong wrong' }).catch((x) => x);
+  assert.equal(describeUnlockError(e3), UNLOCK_MESSAGE);
+});
+
+test('onboarding with a worker and no token fails before creating anything', async () => {
+  const worker = mockWorkerFetch();
+  const { app, storage } = await newApp({ worker });
+  const e = await app.beginOnboarding({}).catch((x) => x);
+  assert.equal(e.code, 'TOKEN_MISSING');
+  assert.equal(describeUnlockError(e), TOKEN_MESSAGE);
+  assert.equal(storage.m.size, 0);
+  assert.equal(app.status, 'no-vault');
+  app.setToken('tok.abc');
+  const ob = await app.beginOnboarding({});
+  await ob.confirm(ob.recoveryKey.take());
+  assert.equal(app.status, 'unlocked');
+});
+
+test('onboarding confirm with a rejected token maps to the token message and closes the store', async () => {
+  const worker = mockWorkerFetch();
+  const { app } = await newApp({ worker, token: 'wrong.token' });
+  const ob = await app.beginOnboarding({});
+  const e = await ob.confirm(ob.recoveryKey.take()).catch((x) => x);
+  assert.equal(e.code, 'TOKEN_REJECTED');
+  assert.equal(app.status, 'locked'); // vault record exists; unlock with a good token next
+  app.setToken('tok.abc');
+});
+
+test('styles.css: no remote/inline hooks, has focus, dark mode, touch sizing', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(css, /:focus-visible/);
+  assert.match(css, /prefers-color-scheme:\s*dark/);
+  assert.match(css, /min-height:\s*(44px|2\.75rem)/);
+  assert.ok(!/@import|url\(/.test(css));
 });

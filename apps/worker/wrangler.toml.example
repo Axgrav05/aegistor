@@ -3,6 +3,7 @@
 name = "aegistor-worker"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
 
 [[kv_namespaces]]
 binding = "AEGISTOR_KV"
@@ -21,6 +22,7 @@ id = "REPLACE_WITH_KV_NAMESPACE_ID"
 [assets]
 directory = "../web/dist"
 binding = "ASSETS"
+run_worker_first = true  # REQUIRED: otherwise Cloudflare serves assets without the worker adding CSP and other security headers
 
 [vars]
 # Comma-separated exact origins allowed by CORS. Empty = deny all browser origins.

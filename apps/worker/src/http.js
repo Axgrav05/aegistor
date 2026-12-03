@@ -77,8 +77,10 @@ export async function readBodyLimited(request, max) {
  * @param {string|null} origin @param {Record<string,any>} env
  * @returns {{present:boolean, allowed:boolean}}
  */
-export function checkOrigin(origin, env) {
+export function checkOrigin(origin, env, selfOrigin = null) {
   if (origin === null) return { present: false, allowed: true }; // non-browser client
+  // Same-origin browser requests (e.g. the bundled web app) carry Origin on writes; they are not cross-origin.
+  if (selfOrigin && origin === selfOrigin) return { present: false, allowed: true };
   const list = String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter((s) => s && s !== '*');
   return { present: true, allowed: list.includes(origin) };
 }

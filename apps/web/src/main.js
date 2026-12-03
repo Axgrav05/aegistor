@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 // Plain-DOM glue. NOT covered by automated tests and NOT verified in a real browser. All rendering uses
 // textContent / value (never innerHTML). Logic lives in the tested modules.
-import { createApp } from './app.js';
+import { createApp, describeUnlockError } from './app.js';
 import { readWorkerOrigin } from './config.js';
 import { registerServiceWorker, showUpdatePrompt } from './sw-register.js';
 
@@ -28,6 +28,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) app.l
 window.addEventListener('pagehide', () => app.lock('pagehide'));
 
 const show = (...nodes) => root.replaceChildren(...nodes);
+const msg = (e) => el('p', { className: 'error', textContent: `Error: ${describeUnlockError(e)}` });
 const err = (e) => el('p', { className: 'error', textContent: `${e?.name ?? 'Error'}: ${e?.code ?? ''} ${e?.message ?? ''}` });
 
 async function render(note) {
@@ -39,18 +40,21 @@ async function render(note) {
 function onboardingView(note) {
   const pass = el('input', { type: 'password', placeholder: 'optional passphrase (12+ chars)', autocomplete: 'new-password' });
   const pk = el('input', { type: 'checkbox' });
+  const token = el('input', { type: 'password', placeholder: 'worker token (memory only)', autocomplete: 'off' });
   const out = el('div');
   const go = async () => {
     try {
+      app.setToken(token.value);
+      token.value = ''; // the app keeps it in memory only
       const ob = await app.beginOnboarding({ passphrase: pass.value || undefined, passkey: pk.checked });
       const typed = el('input', { placeholder: 'retype recovery key', autocomplete: 'off' });
       const key = el('pre', { textContent: ob.recoveryKey.take() }); // shown once
       const status = el('p', { textContent: `Passkey: ${ob.passkey.enrolled ? 'enrolled' : ob.passkey.reason}` });
       show(el('h1', { textContent: 'Save your recovery key' }), key, status, typed,
-        el('button', { textContent: 'I saved it', onclick: async () => { try { key.textContent = ''; await ob.confirm(typed.value); render(); } catch (e) { status.replaceWith(err(e)); } } }));
-    } catch (e) { out.replaceChildren(err(e)); }
+        el('button', { textContent: 'I saved it', onclick: async () => { try { key.textContent = ''; await ob.confirm(typed.value); render(); } catch (e) { status.replaceWith(msg(e)); } } }));
+    } catch (e) { out.replaceChildren(msg(e)); }
   };
-  show(el('h1', { textContent: 'Set up Aegistor' }), note ? el('p', { textContent: note }) : '', pass,
+  show(el('h1', { textContent: 'Set up Aegistor' }), note ? el('p', { textContent: note }) : '', ...(app.usingWorker ? [token] : []), pass,
     el('label', {}, pk, ' also enroll a passkey'), el('button', { textContent: 'Create vault', onclick: go }), out);
 }
 
@@ -65,7 +69,7 @@ function unlockView(note) {
       await app.unlock({ usePasskey, recoveryKey: rk.value || undefined, passphrase: pw.value || undefined });
       rk.value = pw.value = token.value = '';
       render();
-    } catch (e) { out.replaceChildren(err(e)); }
+    } catch (e) { out.replaceChildren(msg(e)); }
   };
   show(el('h1', { textContent: 'Unlock' }), note ? el('p', { textContent: note }) : '',
     ...(app.usingWorker ? [token] : []), rk, pw,

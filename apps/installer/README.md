@@ -17,7 +17,7 @@ Flags: `--run`, `--dry-run` (default), `--yes`, `--name`, `--database-id <uuid>`
 2. Name prompt + hostname warning. Passkeys are bound to the hostname; renaming the Worker, changing your workers.dev subdomain
    or moving domains strands existing passkeys (the recovery key still works). Pick a stable name.
 3. `npm run build` in apps/web.
-4. `wrangler d1 create <name>-db`, capture the id, apply the worker's `D1_SCHEMA` (temp file, removed afterwards) with `d1 execute --remote`.
+4. `wrangler d1 create <name>-db`, capture the id, apply the worker's `D1_SCHEMA` with `d1 execute --remote --command` (the schema collapsed to one line; `--file` is avoided because wrangler's file upload failed with "fetch failed" on some networks).
 5. Write `apps/worker/wrangler.toml` (assets, D1 binding, vars; no secrets). Never overwrites without confirmation; `--yes` always refuses.
 6. Generate `TOKEN_SECRETS` (`{"k1": <32 random bytes base64url>}`) and set it with `wrangler secret put` **via stdin**.
 7. `wrangler deploy`.
@@ -28,7 +28,7 @@ Flags: `--run`, `--dry-run` (default), `--yes`, `--name`, `--database-id <uuid>`
 ## Safety
 - All output passes through a redactor holding the secret, the JSON value and the token. The token is emitted only through a
   separate one-shot channel. Secrets are never in argv, env, files or logs.
-- On failure it reports the failing step, exactly what was created, how to resume (`--name`, `--database-id`) and manual cleanup commands.
+- On failure it prints the last 25 lines of the failing command's output (stdout+stderr, ANSI stripped, secrets redacted), a hint for known issues (`fetch failed`, `No such module "node:`, `Authentication error`), the failing step, exactly what was created, how to resume (`--name`, `--database-id`) and manual cleanup commands.
 - `apps/worker/wrangler.toml` should be gitignored (add the line to the repo `.gitignore`; the installer does not edit it).
 
 ## Unverified assumptions (real wrangler)

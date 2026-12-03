@@ -5,7 +5,6 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { writeFile, rm } from 'node:fs/promises';
 import { randomFillSync } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { main } from '../src/install.js';
@@ -38,6 +37,6 @@ const code = await main(process.argv.slice(2), {
   err: (s) => console.error(s),
   secretOut: (s) => console.log(s),
   nodeVersion: process.version,
-  paths: { root, tmpdir: tmpdir() },
+  paths: { root },
 });
 process.exitCode = code;
