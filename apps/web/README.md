@@ -9,6 +9,11 @@ Status: skeleton. Logic modules are tested in Node with mocked browser APIs; the
 - `src/sync.js`: encrypted store over sync-client with the rev-bound opener; fetch transport for the worker, local transport, trust memory.
 - `src/receipt-flow.js`: parse proposes; saving needs an explicit user-entered total (abstain means manual entry).
 - `styles.css`: minimal accessible baseline (system font, focus outlines, 44px targets, dark mode, error text with border and "Error:" prefix; no inline styles).
+- `src/pairing.js`: one-time pairing links. A link is `https://HOST/#pair=CODE`; the FRAGMENT never reaches the server or its logs. On load `main.js`
+  strips it with `history.replaceState` before anything else, redeems it (`POST /v1/pair/redeem`), keeps the resulting token in memory only
+  (never in storage or the URL; it SURVIVES lock so only the passphrase/passkey is re-entered; cleared by "Sign out / forget this device", by any 401, and on page reload/close) and continues to the normal unlock/onboarding screen with clear states (pairing, paired, expired/used, offline, rate limited).
+  "Add a device" (unlocked, admin token in memory) creates a link with a copy button and expiry countdown. Pairing grants API access only and
+  carries NO key material: the new device still needs the passkey, passphrase or recovery key. A paired token is `rw`, so it cannot add devices.
 - `src/autolock.js`, `src/app.js`, `src/config.js`.
 - `scripts/serve.js`: dev server, node `http` only, 127.0.0.1, path allowlist, CSP header. `WORKER_ORIGIN=https://... npm start`.
 

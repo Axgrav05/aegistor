@@ -9,7 +9,7 @@ node apps/installer/bin/aegistor-install.js --name myvault          # dry run (d
 node apps/installer/bin/aegistor-install.js --run --name myvault    # execute (asks for confirmations)
 node apps/installer/bin/aegistor-install.js --run --yes --name myvault   # non-interactive (--name required)
 ```
-Flags: `--run`, `--dry-run` (default), `--yes`, `--name`, `--database-id <uuid>` (reuse a D1 database), `--help`.
+Flags: `--run`, `--dry-run` (default), `--yes`, `--name`, `--database-id <uuid>` (reuse a D1 database), `--print-token` (print a raw admin token instead of a pairing link), `--help`.
 `npm test` runs `node --test "test/*.test.js"`.
 
 ## Steps
@@ -21,8 +21,12 @@ Flags: `--run`, `--dry-run` (default), `--yes`, `--name`, `--database-id <uuid>`
 5. Write `apps/worker/wrangler.toml` (assets, D1 binding, vars; no secrets). Never overwrites without confirmation; `--yes` always refuses.
 6. Generate `TOKEN_SECRETS` (`{"k1": <32 random bytes base64url>}`) and set it with `wrangler secret put` **via stdin**.
 7. `wrangler deploy`.
-8. Mint one token with the worker's `signToken` (scope `admin`, role `user`, kid `k1`, 23 h) and print it ONCE. It is never written to
-   disk or logs and cannot be recovered. To rotate: re-run the installer (new secret, redeploy); this invalidates all old tokens.
+8. Default: mint a 5 minute admin token (never printed), call `POST <url>/v1/pair` on the new deployment (retries a few times while it goes
+   live) and print ONE pairing link `<url>/#pair=<code>` (valid 60 min, works once, read/write API access only, carries no encryption keys),
+   THEN a separate admin token (role `user`, kid `k1`, 23 h; no shorter admin lifetime exists, the verifier cap is 24 h) labelled as the
+   token needed for "Add a device"; store it in a password manager. Both go through the one-shot `secretOut` channel.
+   With `--print-token`: token only (the previous behaviour): one admin token printed ONCE, no pairing link, no network call. Link/code/tokens are never written to disk or logs and cannot
+   be recovered. To rotate: re-run the installer (new secret, redeploy); this invalidates all old tokens.
 9. Print the URL and next steps (open it, onboard, save the recovery key offline).
 
 ## Safety

@@ -100,3 +100,19 @@ export async function verifyToken(request, env, deps) {
   if (await deps.storage.get(`revoked/${c.sub}`)) return null; // revocation list
   return { device: c.sub, scope: c.scope, role: c.role === 'user' ? 'user' : 'agent' };
 }
+
+/** Lifetime of a token minted by pairing redemption; same policy as the installer's first token (under the 24 h cap). */
+export const PAIRED_TOKEN_LIFETIME_S = 23 * 3600;
+
+/**
+ * Mints a token with the deployment's own secret (used by pairing redemption). kid: env.TOKEN_MINT_KID if set,
+ * else the LAST kid listed in TOKEN_SECRETS (rotation: append the new kid), else "default". Throws on misconfiguration.
+ * @param {Record<string,any>} env @param {{sub: string, scope: 'ro'|'rw'|'admin', role?: 'user'|'agent', exp: number}} claims
+ */
+export async function mintToken(env, claims) {
+  const secrets = loadSecrets(env);
+  const kids = Object.keys(secrets);
+  const kid = env.TOKEN_MINT_KID !== undefined && env.TOKEN_MINT_KID !== '' ? String(env.TOKEN_MINT_KID) : kids[kids.length - 1];
+  if (!Object.hasOwn(secrets, kid)) throw new Error('TOKEN_MINT_KID unknown');
+  return signToken({ ...claims, kid, aud: env.TOKEN_AUD ?? 'aegistor', iss: env.TOKEN_ISS ?? 'aegistor' }, secrets[kid]);
+}

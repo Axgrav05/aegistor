@@ -36,6 +36,8 @@ const code = await main(process.argv.slice(2), {
   out: (s) => console.log(s),
   err: (s) => console.error(s),
   secretOut: (s) => console.log(s),
+  fetch: (u, i) => fetch(u, i),
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   nodeVersion: process.version,
   paths: { root },
 });

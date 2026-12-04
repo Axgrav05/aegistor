@@ -18,6 +18,8 @@ Tests call the handler directly; no server or network.
 | `PUT/GET/DELETE /v1/files/<id>` | Opaque blob, id `^[A-Za-z0-9_-]{16,64}$` matched on the raw segment, served as `application/octet-stream` + `attachment` |
 | `GET /v1/devices` | id, label, wrapped-DEK blob (opaque) |
 | `PUT/DELETE /v1/devices/<id>` | Register `{label, wrapped}`; DELETE revokes (writes a revocation marker, tokens stop verifying, id cannot be reused) |
+| `POST /v1/pair` | `admin` token. Body (optional) `{scope:'ro'\|'rw' (default rw), ttlSeconds: 30-3600 (default 600), role:'user'\|'agent'}`. 201 `{code, expires, ttlSeconds, scope, role}`; the code is shown ONCE. 422 bad body (`admin` can never be minted), 429 when 100 codes are pending |
+| `POST /v1/pair/redeem` | Unauthenticated. Body `{code}`. 200 `{token, device, scope, role, expires}` exactly once; unknown, malformed, expired or used codes ALL return the same 401 `invalid_code` (no oracle) |
 
 Scopes: `ro` (reads), `rw` (+state/files writes), `admin` (+device management).
 
@@ -29,11 +31,26 @@ lifetime capped at 24h server-side, revocation list checked. Mint tokens out of 
 (installer/CLI). First `admin` token bootstraps the first device.
 WebAuthn verification is FUTURE WORK: `src/webauthn.js` is a fail-closed stub.
 
+## One-time pairing (replaces pasting a raw token)
+`POST /v1/pair` (admin) makes a 256-bit code (base64url). Only `SHA-256(code)` is stored (`pair/<hash>`, with expiry, scope, role and a
+pre-allocated device id); the code is never stored, logged or audited. `POST /v1/pair/redeem` claims it atomically (replay-store `claim`
+semantics via `checkAndStore`, PLUS a revision-conditional delete of the record, so it holds on D1 and memory; on KV, whose delete is not
+atomic, only the per-isolate replay claim protects you: use D1) and mints a 23 h token (capped by `MAX_TOKEN_LIFETIME_SECONDS`, signed
+with `TOKEN_MINT_KID` or else the LAST kid in `TOKEN_SECRETS`, aud/iss from env). The token is minted before the claim, so a
+misconfiguration (500) does not burn the code. Redeem goes through the `rateLimit` hook (route `/v1/pair/redeem`) and the normal CORS
+check, ignores bearer/signature headers, and is an `auth` op for anomaly events. Pairing grants API access ONLY: it carries no key
+material, so a paired device still needs the recovery key, passphrase or passkey to read anything.
+
+### Rate limiting redeem
+The default export wires `defaultRateLimit`: if a Workers Rate Limiting binding `REDEEM_LIMITER` exists, `POST /v1/pair/redeem` is limited per
+client IP (429 + `Retry-After: 60`); otherwise nothing is throttled. A limiter error fails open. See the snippet in `wrangler.toml.example`, or
+use a dashboard rate limiting rule on that path. Tested only with a fake binding, never against Cloudflare. Custom handlers pass `rateLimit(info, env)`.
+
 ## Hardening
 Deny-by-default CORS (`ALLOWED_ORIGINS`, exact match, `*` ignored; browser origins not listed get 403),
 HSTS, nosniff, no-store, no-referrer, CSP `default-src 'none'`, per-route method allow-lists (405 + Allow),
 streamed body caps (`MAX_STATE_BYTES` 5 MiB, `MAX_FILE_BYTES` 10 MiB, devices 16 KiB), generic errors.
-Hooks: `rateLimit({ip, route, method}) -> {allowed, retryAfter?}` (runs before auth) and
+Hooks: `rateLimit({ip, route, method}, env) -> {allowed, retryAfter?}` (runs before auth) and
 `audit({ts, device, route, method, status, bytes})` (route is the template, never ids or bodies).
 
 ## Storage

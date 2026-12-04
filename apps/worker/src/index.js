@@ -10,6 +10,7 @@ import { classifyRequestDetailed, hasSignatureHeaders } from '../../../packages/
 import { createEnvKeyResolver } from './keys.js';
 import { createMemoryReplayStore, defaultReplayStore, replayCacheFromStore } from './replay-store.js';
 import { isApiPath, hasAssets, serveStatic } from './static.js';
+import { createPairing, redeemPairing } from './pair.js';
 import { opForRoute } from '../../../packages/anomaly-engine/src/operations.js';
 
 /**
@@ -17,7 +18,7 @@ import { opForRoute } from '../../../packages/anomaly-engine/src/operations.js';
  * @property {(env: any) => any} [storage] storage factory returning a Storage, a D1 binding or a KV binding
  *   (default: env.AEGISTOR_D1 if bound, else env.AEGISTOR_KV; KV is NOT safe for concurrent writers)
  * @property {typeof defaultVerify} [verifyToken]
- * @property {(info: {ip: string|null, route: string, method: string}) => Promise<{allowed: boolean, retryAfter?: number}>|{allowed: boolean, retryAfter?: number}} [rateLimit]
+ * @property {(info: {ip: string|null, route: string, method: string}, env?: any) => Promise<{allowed: boolean, retryAfter?: number}>|{allowed: boolean, retryAfter?: number}} [rateLimit]
  * @property {(event: {ts: number, device: string|null, route: string, method: string, status: number, bytes: number}) => void} [audit] metadata only
  * @property {() => number} [now] epoch ms
  * @property {(signatureAgent: string, keyid: string) => Promise<JsonWebKey|null>|JsonWebKey|null} [resolveKey]
@@ -41,7 +42,11 @@ const ROUTES = [
   [/^\/v1\/files\/([^/]*)$/, '/v1/files/:id', { GET: 'ro', PUT: 'rw', DELETE: 'rw' }],
   [/^\/v1\/devices$/, '/v1/devices', { GET: 'ro' }],
   [/^\/v1\/devices\/([^/]*)$/, '/v1/devices/:id', { PUT: 'admin', DELETE: 'admin' }],
+  [/^\/v1\/pair$/, '/v1/pair', { POST: 'admin' }],
+  [/^\/v1\/pair\/redeem$/, '/v1/pair/redeem', { POST: 'public' }],
 ];
+/** Routes that authenticate by an in-body one-time secret instead of a bearer token (still CORS/rate-limit checked). */
+const PUBLIC_TEMPLATES = new Set(['/v1/pair/redeem']);
 export const ROUTE_TEMPLATES = ROUTES.flatMap(([, tpl, m]) => Object.keys(m).map((method) => ({ method, route: tpl })));
 const RANK = { ro: 1, rw: 2, admin: 3 };
 const ID_OK = /^[\w.:@-]{1,64}$/;
@@ -140,11 +145,18 @@ export function createHandler(opts = {}) {
 
       // Rate-limit hook (before auth, so brute force is throttled too).
       if (opts.rateLimit) {
-        const r = await opts.rateLimit({ ip: request.headers.get('cf-connecting-ip'), route, method });
+        const r = await opts.rateLimit({ ip: request.headers.get('cf-connecting-ip'), route, method }, env);
         if (!r.allowed) {
           if (r.retryAfter) extraHeaders = { ...extraHeaders, 'Retry-After': String(r.retryAfter) };
           throw new HttpError(429, 'rate_limited', 'Too many requests');
         }
+      }
+
+      if (PUBLIC_TEMPLATES.has(tpl)) {
+        // No bearer, no signature handling: the one-time code in the body is the credential. Failures are uniform 401s.
+        const pctx = { request, env, storage: mkStorage(env), now, id: mm[1], addBytes: (n) => { bytes += n; } };
+        res = await redeemPairing(pctx, replayFor(env));
+        return await finish();
       }
 
       // Declared agents: requests carrying Signature headers must verify, or they are rejected (401).
@@ -229,6 +241,7 @@ async function dispatch(tpl, method, c) {
     case 'GET /v1/devices': return listDevices(c);
     case 'PUT /v1/devices/:id': return putDevice(c);
     case 'DELETE /v1/devices/:id': return delDevice(c);
+    case 'POST /v1/pair': return createPairing(c);
     default: throw new HttpError(404, 'not_found', 'Not found');
   }
 }
@@ -397,7 +410,21 @@ async function delDevice(c) {
   return json({ revoked: true, existed: had });
 }
 
-const defaultHandler = createHandler();
+/**
+ * Default rate limiting: ONLY when a Workers Rate Limiting binding named REDEEM_LIMITER is configured (see wrangler.toml.example),
+ * POST /v1/pair/redeem is limited per client IP. No binding = no limit (nothing else is throttled by default). A limiter error
+ * fails OPEN (availability over throttling; the 256-bit codes are not guessable either way).
+ */
+export async function defaultRateLimit({ ip, route }, env) {
+  const lim = env && env.REDEEM_LIMITER;
+  if (route !== '/v1/pair/redeem' || !lim || typeof lim.limit !== 'function') return { allowed: true };
+  try {
+    const r = await lim.limit({ key: `redeem:${ip || 'unknown'}` });
+    return r && r.success === false ? { allowed: false, retryAfter: 60 } : { allowed: true };
+  } catch { return { allowed: true }; }
+}
+
+const defaultHandler = createHandler({ rateLimit: defaultRateLimit });
 
 export default {
   /** @param {Request} request @param {any} env @param {any} ctx */

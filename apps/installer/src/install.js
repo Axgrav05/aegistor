@@ -10,13 +10,17 @@ const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const WORKERS_DEV_RE = /https:\/\/[a-z0-9][a-z0-9.-]*\.workers\.dev/i;
 const TOTAL_STEPS = 9;
 const TOKEN_LIFETIME_S = 23 * 3600; // verifier caps at 24 h; stay under it to tolerate clock skew
+const PAIR_TTL_S = 60 * 60; // pairing link validity (worker max is 60 min)
+const BOOTSTRAP_TOKEN_S = 5 * 60; // short-lived admin token used only to create the pairing link; never printed
+const PAIR_ATTEMPTS = 5;
+const PAIR_RETRY_MS = 3000;
 const NPX = 'npx';
 
 export class InstallError extends Error {}
 
 export const HELP = `aegistor-install: deploy your own Aegistor instance to Cloudflare (via the wrangler CLI)
 
-Usage: aegistor-install [--name <worker-name>] [--run] [--yes] [--database-id <id>]
+Usage: aegistor-install [--name <worker-name>] [--run] [--yes] [--database-id <id>] [--print-token]
 
   (default)          Dry run: print the plan and the exact commands. Runs nothing, writes nothing.
   --run              Actually execute the plan.
@@ -25,11 +29,15 @@ Usage: aegistor-install [--name <worker-name>] [--run] [--yes] [--database-id <i
                      Never overwrites an existing apps/worker/wrangler.toml.
   --name <name>      Worker name (lowercase letters, digits, hyphens). It becomes part of your hostname.
   --database-id <id> Reuse an existing D1 database (skips creation; schema is idempotent).
+  --print-token      Print ONLY a raw 23 h admin bearer token (the older behaviour): no pairing link, no network call.
+                     By default BOTH are printed: a one-time pairing link (valid 60 min, works once, read/write API
+                     access only) and a separate 23 h admin token, which is needed to use "Add a device" in the web app.
+                     Neither carries any encryption key.
   --help             This text.
 `;
 
 export function parseArgs(argv) {
-  const o = { run: false, yes: false, name: undefined, databaseId: undefined, help: false };
+  const o = { run: false, yes: false, name: undefined, databaseId: undefined, help: false, printToken: false };
   let explicitDry = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -42,6 +50,7 @@ export function parseArgs(argv) {
     if (a === '--run') o.run = true;
     else if (a === '--dry-run') explicitDry = true;
     else if (a === '--yes' || a === '-y') o.yes = true;
+    else if (a === '--print-token') o.printToken = true;
     else if (a === '--help' || a === '-h') o.help = true;
     else if (a === '--name' || a.startsWith('--name=')) o.name = val('--name');
     else if (a === '--database-id' || a.startsWith('--database-id=')) o.databaseId = val('--database-id');
@@ -150,7 +159,7 @@ passkeys afterwards, but pick a name you will keep.`;
 /**
  * @param {string[]} argv
  * @param {object} deps {run, fs:{exists,writeFile,rm}, prompt:{ask,confirm}, now, random, out, err, secretOut,
- *   nodeVersion, signToken?, paths:{root}}
+ *   nodeVersion, signToken?, fetch?, sleep?, paths:{root}}
  * @returns {Promise<number>} exit code
  */
 export async function main(argv, deps) {
@@ -234,7 +243,11 @@ export async function main(argv, deps) {
     out(`5. Write ${tomlPath} (gitignored; refuses to overwrite an existing file without confirmation)`);
     out(`6. Generate TOKEN_SECRETS (32 random bytes, base64url) and set it\n     $ ${show(c.secret)}`);
     out(`7. Deploy\n     $ ${show(c.deploy)}`);
-    out('8. Mint ONE first device token (role "user", scope admin, 23 h) with the new secret. Printed once, never stored.');
+    if (opts.printToken) {
+      out('8. (--print-token) Mint ONE first device token (role "user", scope admin, 23 h) with the new secret. Printed once, never stored.');
+    } else {
+      out(`8. Mint a 5 min admin token with the new secret (never printed), use it to call POST <your-url>/v1/pair, and print ONE pairing link\n     <your-url>/#pair=<one-time code>  (valid 60 min, works once, read/write access only, carries no encryption keys). The code is never stored.\n   Then mint and print ONE separate admin token (23 h; needed for "Add a device"; store it in a password manager). Neither is stored.`);
+    }
     out('9. Print the URL and next steps');
     return 0;
   }
@@ -319,23 +332,70 @@ export async function main(argv, deps) {
       deployText = `${r.stdout}\n${r.stderr}`;
     });
 
-    let token;
-    await step(8, 'Mint first device token', async () => {
-      const sign = deps.signToken || defaultSignToken;
-      const sub = `dev_${b64url(deps.random(12))}`;
-      token = await sign({ sub, scope: 'admin', role: 'user', kid: 'k1', exp: Math.floor(deps.now() / 1000) + TOKEN_LIFETIME_S }, secret);
-      redactor.add(token);
-    });
-    out('');
-    out('=== FIRST DEVICE TOKEN (shown ONCE) ===');
-    out('This token is NOT stored anywhere and CANNOT be recovered. It expires in 23 hours.');
-    out('Copy it now. If you lose it, rotate: re-run this installer (it sets a new secret and redeploys), which also');
-    out('invalidates every token minted with the old secret.');
-    deps.secretOut(token);
-    out('=== END TOKEN ===');
+    const url = (WORKERS_DEV_RE.exec(deployText) || [])[0];
+    const sign = deps.signToken || defaultSignToken;
+    if (opts.printToken) {
+      let token;
+      await step(8, 'Mint first device token (--print-token)', async () => {
+        const sub = `dev_${b64url(deps.random(12))}`;
+        token = await sign({ sub, scope: 'admin', role: 'user', kid: 'k1', exp: Math.floor(deps.now() / 1000) + TOKEN_LIFETIME_S }, secret);
+        redactor.add(token);
+      });
+      out('');
+      out('=== FIRST DEVICE TOKEN (shown ONCE) ===');
+      out('This token is NOT stored anywhere and CANNOT be recovered. It expires in 23 hours.');
+      out('Copy it now. If you lose it, rotate: re-run this installer (it sets a new secret and redeploys), which also');
+      out('invalidates every token minted with the old secret.');
+      deps.secretOut(token);
+      out('=== END TOKEN ===');
+    } else {
+      let link;
+      await step(8, 'Create one-time pairing link', async () => {
+        if (!url) throw new InstallError('Deployed, but wrangler did not print a workers.dev URL, so a pairing link cannot be created. Find the URL in the Cloudflare dashboard (Workers & Pages), or re-run with --print-token.');
+        if (typeof deps.fetch !== 'function') throw new InstallError('no network client available to create the pairing link; re-run with --print-token');
+        const sub = `dev_${b64url(deps.random(12))}`;
+        const boot = await sign({ sub, scope: 'admin', role: 'user', kid: 'k1', exp: Math.floor(deps.now() / 1000) + BOOTSTRAP_TOKEN_S }, secret);
+        redactor.add(boot);
+        let lastErr = 'no response';
+        for (let i = 0; i < PAIR_ATTEMPTS && !link; i++) {
+          if (i > 0) await (deps.sleep ? deps.sleep(PAIR_RETRY_MS) : new Promise((r) => setTimeout(r, PAIR_RETRY_MS)));
+          let res;
+          try {
+            res = await deps.fetch(`${url}/v1/pair`, { method: 'POST', headers: { authorization: `Bearer ${boot}`, 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'rw', ttlSeconds: PAIR_TTL_S }) });
+          } catch (e) { lastErr = `network error (${redactor.redact(e && e.message ? e.message : e)})`; continue; }
+          if (res.status === 401 || res.status === 403) throw new InstallError(`the new deployment rejected the pairing request (HTTP ${res.status}). Re-run with --print-token.`);
+          if (res.status !== 201 && res.status !== 200) { lastErr = `HTTP ${res.status}`; continue; } // new deployments can take a few seconds to go live
+          let b;
+          try { b = await res.json(); } catch { throw new InstallError('the pairing response was not JSON. Re-run with --print-token.'); }
+          if (!b || typeof b.code !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(b.code)) throw new InstallError('the pairing response had no valid code. Re-run with --print-token.');
+          redactor.add(b.code);
+          link = `${url}/#pair=${b.code}`;
+        }
+        if (!link) throw new InstallError(`could not create a pairing link after ${PAIR_ATTEMPTS} attempts (last: ${lastErr}). The Worker is deployed; re-run with --print-token to get a raw token instead.`);
+        redactor.add(link);
+      });
+      out('');
+      out('=== PAIRING LINK (shown ONCE) ===');
+      out('Open it in your browser. It is valid for 60 minutes and works ONCE; it is not stored anywhere.');
+      out('It gives this device API access only. It carries NO encryption keys: you still set up (or unlock with) a passkey,');
+      out('passphrase and recovery key. Treat the link like a password until it is used; do not paste it into chats or tickets.');
+      deps.secretOut(link);
+      out('=== END LINK ===');
+      const adminSub = `dev_${b64url(deps.random(12))}`;
+      const adminToken = await sign({ sub: adminSub, scope: 'admin', role: 'user', kid: 'k1', exp: Math.floor(deps.now() / 1000) + TOKEN_LIFETIME_S }, secret);
+      redactor.add(adminToken);
+      out('');
+      out('=== ADMIN TOKEN (shown ONCE, separate from the link) ===');
+      out('You need this admin token to use "Add a device" in the web app (only an admin token can create pairing links).');
+      out('Store it in a password manager NOW: it is not saved anywhere and cannot be recovered. It expires in 23 hours');
+      out('(the verifier caps every token at 24 h; there is no shorter admin-specific lifetime). Anyone holding it has full');
+      out('API access to your server, but it carries no encryption keys. Do not paste it into chats or tickets.');
+      deps.secretOut(adminToken);
+      out('=== END ADMIN TOKEN ===');
+      out('If the link expires or is used and you have no admin token, re-run this installer (it rotates all secrets).');
+    }
 
     await step(9, 'Done', async () => {
-      const url = (WORKERS_DEV_RE.exec(deployText) || [])[0];
       out('');
       out(url ? `Your instance: ${url}` : 'Deployed. wrangler did not print a workers.dev URL; find it in the Cloudflare dashboard under Workers & Pages.');
       out('Next steps:');

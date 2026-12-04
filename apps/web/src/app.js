@@ -6,6 +6,7 @@ import { createEncryptedStore, createFetchTransport, createLocalTransport, creat
 import { addExpense, editExpense, listExpenses, totalCents } from './expenses.js';
 import { startReceipt, expenseFromConfirmed } from './receipt-flow.js';
 import { DEFAULT_AUTO_LOCK_MS, parseWorkerOrigin } from './config.js';
+import { redeemPairCode, createPairLink } from './pairing.js';
 
 export const RECORD_KEY = 'aegistor.vault';
 
@@ -28,22 +29,22 @@ export function describeUnlockError(e) {
 
 /**
  * @param {{storage: {getItem: Function, setItem: Function, removeItem: Function}, credentials?: object, fetchFn?: Function,
- *   workerOrigin?: string|null, rpId?: string, userId?: string, deviceId?: string, autoLockMs?: number,
+ *   workerOrigin?: string|null, appOrigin?: string, rpId?: string, userId?: string, deviceId?: string, autoLockMs?: number,
  *   setTimer?: Function, clearTimer?: Function, random?: Function, now?: () => number, onLocked?: (info: object) => void,
  *   lock?: Function, sleep?: Function}} deps
  */
 export function createApp(deps) {
-  const { storage, credentials, fetchFn, rpId = 'localhost', userId = 'owner', deviceId = 'web-1', autoLockMs = DEFAULT_AUTO_LOCK_MS,
+  const { storage, credentials, fetchFn, appOrigin = null, rpId = 'localhost', userId = 'owner', deviceId = 'web-1', autoLockMs = DEFAULT_AUTO_LOCK_MS,
     setTimer, clearTimer, random, now = Date.now, onLocked = () => {}, lock, sleep } = deps;
   const workerOrigin = deps.workerOrigin == null ? null : parseWorkerOrigin(deps.workerOrigin);
   if (deps.workerOrigin != null && workerOrigin === null) throw new RangeError('invalid worker origin');
 
   let record = null;
   let store = null;
-  let token = null; // bearer token: memory only, cleared on lock
+  let token = null; // bearer token: memory ONLY (never storage/URL). Survives lock; cleared by forget(), any 401, or page unload
   const autolock = createAutoLock({
     timeoutMs: autoLockMs, setTimer, clearTimer,
-    onLock: (reason) => { const info = closeStore(); token = null; onLocked({ reason, ...info }); },
+    onLock: (reason) => { const info = closeStore(); onLocked({ reason, ...info }); }, // key material goes; the API token stays
   });
 
   function closeStore() {
@@ -57,7 +58,7 @@ export function createApp(deps) {
   function openStore(session) {
     // With a worker configured the fetch transport is ALWAYS used (no silent fallback to local state); set the token before unlock.
     const transport = workerOrigin
-      ? createFetchTransport({ baseUrl: workerOrigin, getToken: () => token, fetchFn })
+      ? createFetchTransport({ baseUrl: workerOrigin, getToken: () => token, fetchFn: async (...a) => { const r = await fetchFn(...a); if (r.status === 401) token = null; return r; } })
       : createLocalTransport(storage);
     store = createEncryptedStore({ session, userId: record.userId, transport, memory: createTrustMemory(storage), lock, sleep });
     autolock.start();
@@ -73,6 +74,28 @@ export function createApp(deps) {
       const raw = await storage.getItem(RECORD_KEY);
       record = raw == null ? null : JSON.parse(raw);
       return this.status;
+    },
+
+    get hasToken() { return token !== null; },
+
+    /**
+     * Redeems a one-time pairing code and keeps the resulting token in memory only (never storage). Carries no key material.
+     * @returns {Promise<{scope: string}>} throws PairError
+     */
+    async redeemPairing(code) {
+      const r = await redeemPairCode({ fetchFn, workerOrigin, code });
+      token = r.token;
+      return { scope: r.scope };
+    },
+
+    /** "Add a device": needs an unlocked app holding an admin token. Returns {link, expires, scope}; throws PairError (NOT_ADMIN, ...). */
+    async createPairLink({ scope = 'rw', ttlSeconds = 600 } = {}) {
+      requireOpen();
+      if (!appOrigin) throw new RangeError('appOrigin not configured');
+      try { return await createPairLink({ fetchFn, workerOrigin, appOrigin, token, scope, ttlSeconds }); } catch (e) {
+        if (e?.code === 'TOKEN_REJECTED') token = null; // 401: the token is dead
+        throw e;
+      }
     },
 
     setToken(t) { token = typeof t === 'string' && t ? t : null; },
@@ -93,7 +116,7 @@ export function createApp(deps) {
           const { session, record: rec } = await ob.confirm(typed);
           record = rec;
           openStore(session);
-          try { await store.load(); } catch (e) { closeStore(); autolock.stop(); throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; }
+          try { await store.load(); } catch (e) { closeStore(); autolock.stop(); { if (isUnauthorized(e)) token = null; throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; } }
           return this.status;
         },
       };
@@ -109,11 +132,14 @@ export function createApp(deps) {
         passkey: usePasskey && credentials ? { credentials, rpId } : undefined,
       });
       openStore(session);
-      try { await store.load(); } catch (e) { closeStore(); autolock.stop(); throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; }
+      try { await store.load(); } catch (e) { closeStore(); autolock.stop(); { if (isUnauthorized(e)) token = null; throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; } }
       return type;
     },
 
-    /** Manual lock. Clears the session, plaintext state and token. */
+    /** "Sign out / forget this device": locks (key material cleared) AND drops the API token. */
+    forget() { autolock.lock('forget'); token = null; },
+
+    /** Manual lock. Clears the session and plaintext state. The memory-only API token is kept (see forget()). */
     lock(reason = 'manual') { autolock.lock(reason); },
     /** Call on any user input. */
     activity() { autolock.touch(); },

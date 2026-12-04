@@ -222,20 +222,73 @@ test('malicious server: tampered ciphertext rejected', async () => {
   await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'ENVELOPE_REV_MISMATCH' });
 });
 
-test('missing token with a configured worker fails closed (no silent local fallback); token cleared on lock', async () => {
+test('missing token with a configured worker fails closed (no silent local fallback)', async () => {
   const worker = mockWorkerFetch();
   const a = await setup({ worker, token: 'tok.abc' });
-  a.app.lock();
+  a.app.forget();
   await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' });
   assert.equal(a.app.status, 'locked');
   a.app.setToken('wrong.token');
   await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_REJECTED' });
-  a.app.setToken('tok.abc');
-  await a.app.unlock({ recoveryKey: a.key });
-  a.app.lock();
+  assert.equal(a.app.hasToken, false, 'a 401 clears the token');
   const callsBefore = worker.log.length;
-  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' }); // token was cleared by lock
+  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' });
   assert.equal(worker.log.length, callsBefore);
+});
+
+test('token survives lock (manual, idle, forwarded hide) so only the key is re-entered; key material is still cleared', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc', autoLockMs: 1000 });
+  await a.app.add(exp('Kept'));
+  a.app.lock('manual');
+  assert.equal(a.app.status, 'locked');
+  assert.equal(a.app.hasToken, true);
+  assert.throws(() => a.app.list(), { code: 'LOCKED' });
+  await a.app.unlock({ recoveryKey: a.key }); // no token re-entry
+  assert.equal(a.app.list()[0].description, 'Kept');
+  a.timers.advance(1000); // idle lock
+  assert.equal(a.app.status, 'locked');
+  assert.equal(a.app.hasToken, true);
+  await a.app.unlock({ recoveryKey: a.key });
+  a.app.lock('hidden'); a.app.lock('pagehide');
+  assert.equal(a.app.hasToken, true);
+  await a.app.unlock({ recoveryKey: a.key });
+  assert.ok(worker.log.every((l) => l.headers.authorization === 'Bearer tok.abc'));
+});
+
+test('token is never persisted: not in storage, before or after lock, and gone with a fresh app (page reload)', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc' });
+  await a.app.add(exp('X'));
+  const scan = (st) => [...st.m.entries()].filter(([k, v]) => `${k}${v}`.includes('tok.abc'));
+  assert.deepEqual(scan(a.storage), []);
+  a.app.lock();
+  assert.deepEqual(scan(a.storage), []);
+  assert.equal(a.app.hasToken, true);
+  // a reload is a brand-new app over the same storage: no token
+  const reloaded = await newApp({ storage: a.storage, worker });
+  assert.equal(reloaded.app.hasToken, false);
+  await assert.rejects(reloaded.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' });
+});
+
+test('forget(): locks, drops key material AND the token; works when already locked', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc' });
+  a.app.forget();
+  assert.equal(a.app.status, 'locked');
+  assert.equal(a.app.hasToken, false);
+  assert.throws(() => a.app.list(), { code: 'LOCKED' });
+  await assert.rejects(a.app.unlock({ recoveryKey: a.key }), { code: 'TOKEN_MISSING' });
+  a.app.setToken('tok.abc'); a.app.lock(); a.app.forget();
+  assert.equal(a.app.hasToken, false);
+});
+
+test('any 401 from the worker clears the token (sync after server-side revocation)', async () => {
+  const worker = mockWorkerFetch();
+  const a = await setup({ worker, token: 'tok.abc' });
+  a.app.setToken('revoked.tok'); // server now answers 401 for it
+  await assert.rejects(a.app.sync());
+  assert.equal(a.app.hasToken, false);
 });
 
 // ---- token UX ----

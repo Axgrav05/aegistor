@@ -30,6 +30,8 @@ export const ROUTE_OPERATION = Object.freeze({
   "GET /v1/devices": "read",
   "PUT /v1/devices/:id": "auth",
   "DELETE /v1/devices/:id": "auth",
+  "POST /v1/pair": "auth",
+  "POST /v1/pair/redeem": "auth",
 });
 
 /** @param {string} tool @returns {string|null} */

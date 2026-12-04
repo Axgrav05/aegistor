@@ -35,6 +35,17 @@ MAX_TOTAL_FILE_BYTES = "1073741824"
 TOKEN_AUD = "aegistor"
 TOKEN_ISS = "aegistor"
 
+# Rate limiting for POST /v1/pair/redeem (recommended). Uses the Workers Rate Limiting binding (UNVERIFIED against real Cloudflare:
+# check the current docs for the binding syntax and plan availability). The default export applies it only to that route, per client IP;
+# without this binding redeem is unthrottled. Uncomment and pick a unique namespace_id:
+#   [[unsafe.bindings]]
+#   name = "REDEEM_LIMITER"
+#   type = "ratelimit"
+#   namespace_id = "1001"
+#   simple = { limit = 10, period = 60 }   # 10 redeem attempts per minute per IP
+# Alternative with no code: a Cloudflare dashboard rate limiting rule (Security > WAF > Rate limiting rules):
+#   expression  (http.request.method eq "POST" and http.request.uri.path eq "/v1/pair/redeem")
+#   characteristics: IP, e.g. 10 requests / 1 minute, action: Block.
 # Declared-agent (Web Bot Auth) configuration. Put these in [vars] or as secrets.
 # AGENT_KEYS: JSON allowlist, signatureAgent origin (https) -> keys. Unset/empty = every signed request is rejected (401).
 #   publicKey: Ed25519 public JWK {kty:"OKP", crv:"Ed25519", x}. expires: REQUIRED, epoch seconds or ISO-8601; expired keys are rejected.

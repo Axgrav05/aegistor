@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { main, parseArgs, createRedactor, buildWranglerToml, buildCommands, NAME_RE } from '../src/install.js';
+import { main, HELP, parseArgs, createRedactor, buildWranglerToml, buildCommands, NAME_RE } from '../src/install.js';
 import { D1_SCHEMA } from '../../worker/src/d1-adapter.js';
 import { verifyToken } from '../../worker/src/auth.js';
+import { createHandler } from '../../worker/src/index.js';
+import { createMemoryStorage } from '../../worker/src/storage.js';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
 const ROOT = '/repo';
 
-function harness({ answers = [], confirms = [], existing = [], fail = {}, nodeVersion = 'v22.14.0', whoami = 'You are logged in with an OAuth Token', deployOut = 'Deployed at https://myvault.acme.workers.dev', d1Out = `database_id = "${UUID}"` } = {}) {
+function harness({ answers = [], confirms = [], existing = [], fail = {}, nodeVersion = 'v22.14.0', whoami = 'You are logged in with an OAuth Token', deployOut = 'Deployed at https://myvault.acme.workers.dev', d1Out = `database_id = "${UUID}"`, fetchMode = null } = {}) {
   const h = { calls: [], files: new Map(), removed: [], out: [], err: [], secretOut: [], existing: new Set(existing) };
   let seed = 0;
   const qa = [...answers]; const qc = [...confirms];
@@ -34,6 +36,20 @@ function harness({ answers = [], confirms = [], existing = [], fail = {}, nodeVe
     out: (s) => h.out.push(s), err: (s) => h.err.push(s), secretOut: (s) => h.secretOut.push(s),
     nodeVersion, paths: { root: ROOT },
   };
+  // Fake network: the REAL worker handler over in-memory storage, with the secret the installer set (no real Cloudflare).
+  const storage = createMemoryStorage();
+  const handle = createHandler({ storage: () => storage, now: () => 1_800_000_000_000 });
+  h.fetches = [];
+  h.fetchMode = fetchMode;
+  deps.sleep = async () => {};
+  deps.fetch = async (url, init) => {
+    h.fetches.push({ url, init });
+    if (typeof h.fetchMode === 'function') { const r = h.fetchMode(h.fetches.length); if (r) return r; }
+    const sec = h.calls.find((c) => c.args.includes('secret'));
+    const u = new URL(url);
+    return handle(new Request(url, init), { TOKEN_SECRETS: sec.input }, null, u);
+  };
+  h.storage = storage;
   h.deps = deps;
   h.go = (argv) => main(argv, deps);
   h.logs = () => [...h.out, ...h.err].join('\n');
@@ -43,7 +59,8 @@ const secretCall = (h) => h.calls.find((c) => c.args.includes('secret'));
 const extractSecret = (h) => Object.values(JSON.parse(secretCall(h).input))[0];
 
 test('parseArgs: defaults, flags, equals form, errors', () => {
-  assert.deepEqual(parseArgs([]), { run: false, yes: false, name: undefined, databaseId: undefined, help: false });
+  assert.deepEqual(parseArgs([]), { run: false, yes: false, name: undefined, databaseId: undefined, help: false, printToken: false });
+  assert.equal(parseArgs(['--print-token']).printToken, true);
   assert.equal(parseArgs(['--run', '--yes', '--name=ab']).name, 'ab');
   assert.equal(parseArgs(['--name', 'my-vault']).name, 'my-vault');
   assert.throws(() => parseArgs(['--bogus']), /unknown/);
@@ -157,7 +174,7 @@ test('secret goes on stdin only, never argv; 32 random bytes base64url', async (
 
 test('no secret or token appears in any log line; token printed exactly once via secretOut', async () => {
   const h = harness();
-  await h.go(['--run', '--yes', '--name', 'myvault']);
+  await h.go(['--run', '--yes', '--name', 'myvault', '--print-token']);
   const secret = extractSecret(h);
   assert.equal(h.secretOut.length, 1);
   const token = h.secretOut[0];
@@ -174,7 +191,7 @@ test('no secret or token appears in any log line; token printed exactly once via
 
 test('minted token verifies with the real worker verifyToken (role user, admin, kid k1)', async () => {
   const h = harness();
-  await h.go(['--run', '--yes', '--name', 'myvault']);
+  await h.go(['--run', '--yes', '--name', 'myvault', '--print-token']);
   const secret = extractSecret(h);
   const token = h.secretOut[0];
   const env = { TOKEN_SECRETS: secretCall(h).input };
@@ -205,10 +222,141 @@ test('prints URL and next steps', async () => {
   assert.match(h.logs(), /onboarding/);
 });
 
-test('missing URL in deploy output is reported honestly', async () => {
+test('missing URL in deploy output is reported honestly (--print-token still works; default cannot make a link)', async () => {
   const h = harness({ deployOut: 'ok' });
-  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault']), 0);
+  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault', '--print-token']), 0);
   assert.match(h.logs(), /did not print a workers\.dev URL/);
+  assert.equal(h.fetches.length, 0);
+  const h2 = harness({ deployOut: 'ok' });
+  assert.equal(await h2.go(['--run', '--yes', '--name', 'myvault']), 1);
+  assert.match(h2.err.join('\n'), /step 8\/9/);
+  assert.match(h2.err.join('\n'), /--print-token/);
+  assert.equal(h2.secretOut.length, 0);
+  assert.match(h2.err.join('\n'), /was deployed/);
+});
+
+const LINK_RE = /^https:\/\/myvault\.acme\.workers\.dev\/#pair=([A-Za-z0-9_-]{43})$/;
+
+test('default: prints ONE pairing link (not a raw token) and the code redeems against the real worker', async () => {
+  const h = harness();
+  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault']), 0);
+  assert.equal(h.secretOut.length, 2, 'link then admin token');
+  const link = h.secretOut[0];
+  const adminTok = h.secretOut[1];
+  const m = LINK_RE.exec(link);
+  assert.ok(m, link);
+  assert.ok(new URL(link).hash.startsWith('#pair='));
+  assert.equal(new URL(link).search, '');
+  // one create call, short-lived admin bearer, rw scope, 60 min
+  assert.equal(h.fetches.length, 1);
+  const f = h.fetches[0];
+  assert.equal(f.url, 'https://myvault.acme.workers.dev/v1/pair');
+  assert.equal(f.init.method, 'POST');
+  assert.deepEqual(JSON.parse(f.init.body), { scope: 'rw', ttlSeconds: 3600 });
+  const boot = /^Bearer (.+)$/.exec(f.init.headers.authorization)[1];
+  const claims = JSON.parse(Buffer.from(boot.split('.')[0], 'base64url').toString());
+  assert.equal(claims.scope, 'admin');
+  assert.equal(claims.exp - 1_800_000_000, 300);
+  // server stored only the hash
+  const keys = (await h.storage.list('pair/')).map((k) => k.key);
+  assert.equal(keys.length, 1);
+  assert.ok(!keys[0].includes(m[1]));
+  // redeeming the printed code yields a rw user token, exactly once
+  const handle = createHandler({ storage: () => h.storage, now: () => 1_800_000_000_000 });
+  const env = { TOKEN_SECRETS: secretCall(h).input };
+  const post = () => handle(new Request('https://myvault.acme.workers.dev/v1/pair/redeem', { method: 'POST', body: JSON.stringify({ code: m[1] }) }), env);
+  const r = await post();
+  assert.equal(r.status, 200);
+  const t = await r.json();
+  assert.equal(t.scope, 'rw');
+  assert.equal((await post()).status, 401);
+  // output: explains, never repeats link/code/boot token, mentions no key material
+  const logs = h.logs();
+  assert.match(logs, /PAIRING LINK/);
+  assert.match(logs, /60 minutes/);
+  assert.match(logs, /works ONCE/);
+  assert.match(logs, /NO encryption keys/);
+  assert.match(logs, /re-run this installer/);
+  assert.doesNotMatch(logs, /FIRST DEVICE TOKEN/);
+  // second secretOut: a separate admin token, 23 h, verifies against the real verifier, clearly labelled, never repeated
+  assert.match(adminTok, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  assert.notEqual(adminTok, boot);
+  const ac = JSON.parse(Buffer.from(adminTok.split('.')[0], 'base64url').toString());
+  assert.deepEqual([ac.scope, ac.role, ac.kid, ac.exp - 1_800_000_000], ['admin', 'user', 'k1', 23 * 3600]);
+  const p = await verifyToken(new Request('https://x/v1/devices', { headers: { authorization: `Bearer ${adminTok}` } }), env, { storage: h.storage, now: () => 1_800_000_000_000 + 60_000 });
+  assert.equal(p.scope, 'admin');
+  assert.match(logs, /ADMIN TOKEN/);
+  assert.match(logs, /Add a device/);
+  assert.match(logs, /password manager/);
+  assert.match(logs, /23 hours/);
+  assert.ok(logs.indexOf('PAIRING LINK') < logs.indexOf('ADMIN TOKEN'));
+  assert.ok(!logs.includes(adminTok));
+  for (const secretValue of [link, m[1], boot, adminTok, extractSecret(h)]) assert.ok(!logs.includes(secretValue));
+  assert.ok(![...h.files.values()].some((c) => c.includes(m[1]) || c.includes(boot)));
+  for (const c of h.calls) assert.ok(!JSON.stringify(c.args).includes(m[1]));
+});
+
+test('--print-token keeps the old behaviour: raw admin token, no network call, no link', async () => {
+  const h = harness();
+  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault', '--print-token']), 0);
+  assert.equal(h.fetches.length, 0);
+  assert.equal(h.secretOut.length, 1);
+  assert.match(h.secretOut[0], /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  assert.doesNotMatch(h.logs(), /PAIRING LINK/);
+  assert.doesNotMatch(h.logs(), /ADMIN TOKEN \(shown ONCE, separate/);
+  assert.match(h.logs(), /FIRST DEVICE TOKEN/);
+});
+
+test('dry run describes the pairing link, and --print-token variant', async () => {
+  const h = harness();
+  await h.go(['--name', 'myvault']);
+  assert.match(h.logs(), /POST <your-url>\/v1\/pair/);
+  assert.match(h.logs(), /#pair=<one-time code>/);
+  assert.match(h.logs(), /valid 60 min, works once/);
+  assert.doesNotMatch(h.logs(), /Mint ONE first device token/);
+  const h2 = harness();
+  await h2.go(['--name', 'myvault', '--print-token']);
+  assert.match(h2.logs(), /\(--print-token\) Mint ONE first device token/);
+  assert.match(h.logs(), /ONE separate admin token \(23 h; needed for "Add a device"/);
+  assert.doesNotMatch(h2.logs(), /v1\/pair/);
+  assert.equal(h.fetches.length + h2.fetches.length, 0);
+  assert.match(HELP, /--print-token/);
+  assert.match(HELP, /BOTH are printed/);
+  assert.match(HELP, /Add a device/);
+});
+
+test('pairing: retries while the new deployment is not live yet, then succeeds', async () => {
+  const h = harness({ fetchMode: (n) => (n < 3 ? (n === 1 ? new Response('x', { status: 503 }) : Promise.reject(new TypeError('fetch failed'))) : null) });
+  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault']), 0);
+  assert.equal(h.fetches.length, 3);
+  assert.match(h.secretOut[0], LINK_RE);
+});
+
+test('pairing: persistent failure exits 1, prints no link, says deployed and how to get a token', async () => {
+  const h = harness({ fetchMode: () => new Response('x', { status: 503 }) });
+  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault']), 1);
+  assert.equal(h.fetches.length, 5);
+  assert.equal(h.secretOut.length, 0);
+  assert.match(h.err.join('\n'), /step 8\/9/);
+  assert.match(h.err.join('\n'), /HTTP 503/);
+  assert.match(h.err.join('\n'), /--print-token/);
+  assert.match(h.err.join('\n'), /was deployed/);
+  assert.ok(!h.secretOut.some((x) => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(x)), 'no admin token printed when the link failed');
+});
+
+test('pairing: auth rejection is not retried; bad bodies are refused; missing fetch is refused', async () => {
+  const h = harness({ fetchMode: () => new Response('{}', { status: 403 }) });
+  assert.equal(await h.go(['--run', '--yes', '--name', 'myvault']), 1);
+  assert.equal(h.fetches.length, 1);
+  assert.match(h.err.join('\n'), /rejected the pairing request \(HTTP 403\)/);
+  const h2 = harness({ fetchMode: () => new Response(JSON.stringify({ code: 'short' }), { status: 201 }) });
+  assert.equal(await h2.go(['--run', '--yes', '--name', 'myvault']), 1);
+  assert.match(h2.err.join('\n'), /no valid code/);
+  assert.equal(h2.secretOut.length, 0);
+  const h3 = harness();
+  delete h3.deps.fetch;
+  assert.equal(await h3.go(['--run', '--yes', '--name', 'myvault']), 1);
+  assert.match(h3.err.join('\n'), /no network client/);
 });
 
 test('preflight: old Node stops before any command', async () => {
