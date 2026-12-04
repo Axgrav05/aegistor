@@ -11,6 +11,8 @@ import { connectAgent, revokeAgent, listAgents, agentKeysSecret, AgentError } fr
 import { requestStepUp, createStepUpCredential, registerStepUpCredential, parseStoredIds, StepUpError, STEPUP_IDS_KEY, STEPUP_HEADER } from './stepup.js';
 
 export const RECORD_KEY = 'aegistor.vault';
+export const FIRST_SYNC_KEY = 'aegistor.trust.unverified'; // persisted until the user accepts: a lock/unlock must not clear the warning
+export const FIRST_SYNC_MESSAGE = 'This is the first time this device has seen your vault. A malicious or out-of-date server could be showing an old copy (for example one where a revoked agent is still active). Check that your latest changes from your other devices are here, then confirm.';
 
 export { StepUpError, AgentError };
 
@@ -45,6 +47,7 @@ export function createApp(deps) {
 
   let record = null;
   let store = null;
+  let firstSyncPending = false; // true until the user accepts an unverified first sync (see FIRST_SYNC_KEY)
   let stepupIds = []; // enrolled step-up credential ids (public identifiers; persisted)
   const stepupCache = new Map(); // action -> {token, expires}: memory ONLY, cleared on lock/forget/any rejection
   let token = null; // bearer token: memory ONLY (never storage/URL). Survives lock; cleared by forget(), any 401, or page unload
@@ -195,6 +198,8 @@ export function createApp(deps) {
       });
       openStore(session);
       try { await store.load(); } catch (e) { closeStore(); autolock.stop(); { if (isUnauthorized(e)) token = null; throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; } }
+      if (store.unverifiedFirstSync) await storage.setItem(FIRST_SYNC_KEY, '1');
+      firstSyncPending = (await storage.getItem(FIRST_SYNC_KEY)) === '1';
       return type;
     },
 
@@ -221,6 +226,11 @@ export function createApp(deps) {
       return { expense, sync: await s.save(state) };
     },
 
+    /** True while an unverified first sync is awaiting the user's confirmation. Agent grants and the server key list are refused meanwhile. */
+    get firstSyncPending() { return firstSyncPending; },
+    /** The user confirmed they checked that this copy is current. Persisted. */
+    async acceptFirstSync() { requireOpen(); await storage.removeItem(FIRST_SYNC_KEY); firstSyncPending = false; },
+
     /** Connected agents with status (active | expired | revoked). Public keys and policies only; no secrets live here. */
     agents() { return listAgents(requireOpen().state, { now }); },
 
@@ -232,6 +242,7 @@ export function createApp(deps) {
      */
     async connectAgent(input) {
       const s = requireOpen();
+      if (firstSyncPending) throw new AppError('FIRST_SYNC_UNVERIFIED', FIRST_SYNC_MESSAGE);
       await this.stepUp('agent_permission', { fresh: true });
       const { state, agent } = await connectAgent(s.state, input, { now });
       return { agent, sync: await s.save(state) };
@@ -248,7 +259,7 @@ export function createApp(deps) {
      * The AGENT_KEYS secret for the server (active agents that declared an https origin). Revoking an agent here is
      * immediate for the local bridge; the server keeps trusting a key until this secret is set again and redeployed.
      */
-    agentKeys() { return agentKeysSecret(requireOpen().state, { now }); },
+    agentKeys() { const s = requireOpen(); if (firstSyncPending) throw new AppError('FIRST_SYNC_UNVERIFIED', FIRST_SYNC_MESSAGE); return agentKeysSecret(s.state, { now }); },
 
     /** Receipt step 1: parse. Returns a draft; nothing is saved. */
     parseReceipt(text) { requireOpen(); return startReceipt(text); },

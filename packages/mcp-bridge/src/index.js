@@ -5,3 +5,4 @@ export { createAuditLog, verifyAuditChain, digest, canonical, GENESIS_HASH } fro
 export { createFakeStore, createFakePolicy, createRateLimiter, SEED } from './fakes.js';
 export { createWriteCounters } from './counters.js';
 export { validate } from './validate.js';
+export { visible, renderRequest } from './display.js';

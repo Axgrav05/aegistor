@@ -6,6 +6,8 @@
  * or ISO-8601 string; keys at/after expiry are rejected. Unset/empty => resolver returns null (fail closed).
  * Malformed config throws (every signed request then fails closed with 401).
  */
+import { validateEd25519PublicKey } from '../../../packages/agent-identity/src/key.js';
+
 const X_RE = /^[A-Za-z0-9_-]{43}$/;
 
 function originOf(s) {
@@ -42,6 +44,8 @@ export function parseAgentKeys(raw) {
       if (!j || j.kty !== 'OKP' || j.crv !== 'Ed25519' || typeof j.x !== 'string' || !X_RE.test(j.x) || 'd' in j) {
         throw new Error('AGENT_KEYS: publicKey must be an Ed25519 public JWK');
       }
+      // WebCrypto accepts any 32 bytes; a small-order or non-point key would let others forge this agent's signatures.
+      if (!validateEd25519PublicKey(j.x).ok) throw new Error('AGENT_KEYS: publicKey is not a valid Ed25519 point');
       if (m.has(k.keyid)) throw new Error('AGENT_KEYS: duplicate keyid');
       m.set(k.keyid, { jwk: { kty: 'OKP', crv: 'Ed25519', x: j.x }, expires: expiresSec(k.expires) });
     }

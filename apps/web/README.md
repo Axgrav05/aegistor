@@ -32,12 +32,15 @@ Test: `npm test`. License: Apache-2.0 (see root LICENSE).
 
 - **Stored in the encrypted vault** (state schema 2, `agents`; schema 1 states still load). The server never sees names, keys or policies.
 - **Templates only:** Read only, Log expenses, Everything except delete, Custom (a bounded subset of scopes). `write:delete` / `delete_expense` can never be granted, enforced in the builder, in record validation and when decoding state.
-- **Expiry is required**, from one hour to 366 days out, with a time zone.
-- **Public Ed25519 keys only, pasted.** Private material is rejected. Fetching a key from a URL is not offered: the app's CSP is `connect-src 'self'`, so the browser could not do it.
+- **Expiry is required**, from one hour to 366 days out, with a time zone. An agent that declares a server address (calls the Worker directly) is capped at 90 days, because the Worker keeps trusting its key until `AGENT_KEYS` is re-set and redeployed.
+- **Names** may not contain control, invisible, direction-changing or tag characters, and their letters must come from one writing system (no Latin + Cyrillic look-alike mixes). Every agent is listed with its key fingerprint, the real identity when two names look alike.
+- **Public Ed25519 keys only, pasted.** Private material is rejected, and so are weak keys: WebCrypto accepts ANY 32 bytes as an Ed25519 key (identity point, small-order points, non-points), which would let others forge that agent's signatures. `packages/agent-identity/src/key.js` accepts only canonical points in the prime-order subgroup (checked on connect, and in the Worker's `AGENT_KEYS` parser). Fetching a key from a URL is not offered: the app's CSP is `connect-src 'self'`, so the browser could not do it.
 - **Connecting needs a fresh passkey confirmation** (`agent_permission` step-up, asked every time, never cached). With no enrolled step-up passkey, or no server connection, it is refused. **Revoking needs none** (it only tightens access): it writes a tombstone that wins every merge, so a stale device cannot bring an agent back. A revoked key cannot be connected again.
 - `decideForAgent` denies unknown, revoked and expired agents before the policy engine runs; the local MCP bridge is meant to call it. **That wiring is not done yet.**
 - **Server allowlist:** the panel shows the `AGENT_KEYS` JSON (active agents that declared an https origin). Revoking is immediate locally, but the Worker keeps trusting a key until you set that secret and redeploy (locked decision 7).
 - No policy editing in v1: revoke and reconnect.
+
+**Unverified first sync.** A device that has never seen the vault (no trust anchor) and finds a non-empty server vault shows a banner and blocks agent grants and the key list until the user confirms. The flag is persisted, so locking and unlocking does not clear it. Revoking stays allowed (it only tightens access). Hosts of the bridge should pass `trusted: () => !app.firstSyncPending` to `policyFromVault`. Not yet built: pinning the latest revision in the recovery kit.
 
 Not verified: the step-up path with a real authenticator (tests use synthetic assertions), other browsers and mobile.
 

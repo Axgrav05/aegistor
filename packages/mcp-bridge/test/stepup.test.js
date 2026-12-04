@@ -7,6 +7,7 @@ import { TOOL_STEPUP, stepupForTool } from '../../anomaly-engine/src/operations.
 import { direct, body, addArgs } from './harness.js';
 
 const ALLOW_ALL = { delete_expense: 'allow', export_all: 'allow', add_expense: 'allow', update_expense: 'allow', list_expenses: 'allow', get_budget_status: 'allow', link_receipt: 'allow' };
+const echo = (req) => ({ verified: true, action: req.action, nonce: req.nonce, requestDigest: req.requestDigest });
 const del = (o = {}) => ({ idempotency_key: 'key-00000001', id: 'e1', ...o });
 const mk = (over = {}) => direct({ policy: createFakePolicy({ decisions: ALLOW_ALL }), ...over });
 
@@ -52,7 +53,7 @@ test('delete succeeds only when the human step-up hook verifies; hook sees actio
 
 test('export succeeds with step-up and the hook is asked for the export action', async () => {
   const actions = [];
-  const h = mk({ stepup: async (req) => { actions.push(req.action); return true; } });
+  const h = mk({ stepup: async (req) => { actions.push(req.action); return echo(req); } });
   await h.init();
   const r = await h.call('export_all', {});
   assert.equal(r.result.isError, false);
@@ -90,7 +91,7 @@ test('step-up timeout denies', async () => {
 
 test('each request gets a fresh nonce and digest (no reusable approval)', async () => {
   const reqs = [];
-  const h = mk({ stepup: async (req) => { reqs.push(req); return true; } }); await h.init();
+  const h = mk({ stepup: async (req) => { reqs.push(req); return echo(req); } }); await h.init();
   await h.call('delete_expense', del({ idempotency_key: 'key-00000001', id: 'e1' }));
   await h.call('delete_expense', del({ idempotency_key: 'key-00000002', id: 'e2' }));
   assert.equal(reqs.length, 2);
@@ -100,7 +101,7 @@ test('each request gets a fresh nonce and digest (no reusable approval)', async 
 
 test('tools that need no step-up never invoke the hook', async () => {
   let calls = 0;
-  const h = mk({ stepup: async () => { calls++; return true; } }); await h.init();
+  const h = mk({ stepup: async (req) => { calls++; return echo(req); } }); await h.init();
   assert.equal((await h.call('add_expense', addArgs())).result.isError, false);
   assert.equal((await h.call('update_expense', { idempotency_key: 'key-00000003', id: 'e1', patch: { notes: 'x' } })).result.isError, false);
   assert.equal((await h.call('list_expenses', {})).result.isError, false);
@@ -110,7 +111,7 @@ test('tools that need no step-up never invoke the hook', async () => {
 
 test('a policy deny never reaches the human (no step-up prompt for denied calls)', async () => {
   let calls = 0;
-  const h = direct({ policy: createFakePolicy({ decisions: { ...ALLOW_ALL, delete_expense: 'deny' } }), stepup: async () => { calls++; return true; } });
+  const h = direct({ policy: createFakePolicy({ decisions: { ...ALLOW_ALL, delete_expense: 'deny' } }), stepup: async (req) => { calls++; return echo(req); } });
   await h.init();
   const r = await h.call('delete_expense', del());
   assert.match(r.result.content[0].text, /Denied by policy/);
@@ -132,7 +133,7 @@ test('an agent cannot smuggle a step-up credential in the arguments', async () =
 test('"ask" policy plus step-up: approval first, then step-up, and both must pass', async () => {
   const order = [];
   const pol = createFakePolicy({ decisions: { ...ALLOW_ALL, delete_expense: 'ask' } });
-  const h = direct({ policy: pol, approve: async () => { order.push('approve'); return true; }, stepup: async () => { order.push('stepup'); return true; } });
+  const h = direct({ policy: pol, approve: async () => { order.push('approve'); return true; }, stepup: async (req) => { order.push('stepup'); return echo(req); } });
   await h.init();
   const r = await h.call('delete_expense', del());
   assert.equal(r.result.isError, false);
@@ -143,7 +144,7 @@ test('"ask" policy plus step-up: approval first, then step-up, and both must pas
   assert.equal(body(r2).code, 'STEPUP_REQUIRED');
   assert.ok(await h2.store.get('e1'));
 
-  const h3 = direct({ policy: pol, approve: async () => false, stepup: async () => { order.push('should-not-run'); return true; } }); await h3.init();
+  const h3 = direct({ policy: pol, approve: async () => false, stepup: async (req) => { order.push('should-not-run'); return echo(req); } }); await h3.init();
   await h3.call('delete_expense', del());
   assert.equal(order.includes('should-not-run'), false);
   assert.ok(await h3.store.get('e1'));
@@ -152,7 +153,7 @@ test('"ask" policy plus step-up: approval first, then step-up, and both must pas
 test('policy is re-evaluated after step-up: a deny that appears while the human is verifying wins', async () => {
   let flip = false;
   const policy = { evaluate: () => ({ decision: flip ? 'deny' : 'allow', reason: 'revoked meanwhile' }) };
-  const h = direct({ policy, stepup: async () => { flip = true; return true; } }); await h.init();
+  const h = direct({ policy, stepup: async (req) => { flip = true; return echo(req); } }); await h.init();
   const r = await h.call('delete_expense', del());
   assert.equal(r.result.isError, true);
   assert.match(r.result.content[0].text, /Denied by policy after step-up/);
@@ -169,7 +170,7 @@ test('step-up prompts count toward the approval-request budget', async () => {
 
 test('a refused delete does not consume the idempotency key (retry after a real step-up works)', async () => {
   let ok = false;
-  const h = mk({ stepup: async () => ok }); await h.init();
+  const h = mk({ stepup: async (req) => (ok ? echo(req) : false) }); await h.init();
   const a = await h.call('delete_expense', del());
   assert.equal(body(a).code, 'STEPUP_REQUIRED');
   ok = true;
@@ -180,7 +181,7 @@ test('a refused delete does not consume the idempotency key (retry after a real 
 
 test('hooks get a deep-frozen copy: a hook cannot redirect what is executed (approve X, run Y)', async () => {
   let frozen;
-  const h = mk({ stepup: async (req) => { frozen = Object.isFrozen(req.args); try { req.args.id = 'e2'; } catch { /* frozen: expected */ } return true; } });
+  const h = mk({ stepup: async (req) => { frozen = Object.isFrozen(req.args); try { req.args.id = 'e2'; } catch { /* frozen: expected */ } return echo(req); } });
   await h.init();
   const r = await h.call('delete_expense', del({ id: 'e1' }));
   assert.equal(r.result.isError, false);
@@ -201,7 +202,7 @@ test('hooks get a deep-frozen copy: a hook cannot redirect what is executed (app
 
 test('arguments changed while a human was deciding are refused (ARGS_CHANGED), for step-up and for approval', async () => {
   const a = del({ id: 'e1' });
-  const h = mk({ stepup: async () => { a.id = 'e2'; return true; } });
+  const h = mk({ stepup: async (req) => { a.id = 'e2'; return echo(req); } });
   await h.init();
   const r = await h.call('delete_expense', a);
   assert.equal(r.result.isError, true);
@@ -215,4 +216,37 @@ test('arguments changed while a human was deciding are refused (ARGS_CHANGED), f
   const u = await h2.call('update_expense', b);
   assert.equal(body(u).code, 'ARGS_CHANGED');
   assert.notEqual((await h2.store.get('e1')).notes, 'swapped text');
+});
+
+test('a bare `true` or a partial echo is NOT a step-up (the hook must echo the request it was shown)', async () => {
+  const hooks = {
+    bareTrue: async () => true,
+    verifiedOnly: async () => ({ verified: true }),
+    noNonce: async (req) => ({ verified: true, action: req.action, requestDigest: req.requestDigest }),
+    noDigest: async (req) => ({ verified: true, action: req.action, nonce: req.nonce }),
+    noAction: async (req) => ({ verified: true, nonce: req.nonce, requestDigest: req.requestDigest }),
+    truthyString: async (req) => ({ verified: 'yes', action: req.action, nonce: req.nonce, requestDigest: req.requestDigest }),
+  };
+  for (const [name, stepup] of Object.entries(hooks)) {
+    const h = mk({ stepup }); await h.init();
+    const r = await h.call('delete_expense', del());
+    assert.equal(body(r).code, 'STEPUP_REQUIRED', name);
+    assert.ok(await h.store.get('e1'), name);
+  }
+});
+
+test('hook requests carry a sanitised display block: hidden and direction-changing characters are made visible', async () => {
+  let seen;
+  const pol = createFakePolicy({ decisions: { ...ALLOW_ALL, update_expense: 'ask' } });
+  const evil = 'Cafe\u202Ecod\u0000e\u{E0041}!';
+  const h = direct({ policy: pol, approve: async (req) => { seen = req.display; return true; } }); await h.init();
+  await h.call('update_expense', { idempotency_key: 'key-00000001', id: 'e1', patch: { notes: evil, amount_cents: 5 } });
+  const text = [seen.title, ...seen.lines].join('\n');
+  assert.match(text, /<U\+202E>/);
+  assert.match(text, /<U\+0000>/);
+  assert.match(text, /<U\+E0041>/);
+  assert.doesNotMatch(text, /[\u202E\u0000\u{E0041}]/u, 'no raw hidden characters reach the prompt text');
+  assert.match(text, /Tool: update_expense/);
+  assert.match(text, /patch\.amount_cents = 5/);
+  assert.equal(seen.requestId.length, 12);
 });

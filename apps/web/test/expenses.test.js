@@ -10,7 +10,7 @@ test('add validates and appends', () => {
   const { state, expense } = addExpense(emptyState(), base, opts());
   assert.equal(state.expenses.length, 1);
   assert.equal(expense.updatedAt, 1000);
-  for (const bad of [{ date: '2026-02-30' }, { date: 'x' }, { description: '  ' }, { description: 'a‮b' }, { amountCents: 1.5 }, { amountCents: 2 ** 60 }, { category: 'nope' }]) {
+  for (const bad of [{ date: '2026-02-30' }, { date: 'x' }, { description: '  ' }, { description: 'a\u202Eb' }, { amountCents: 1.5 }, { amountCents: 2 ** 60 }, { category: 'nope' }]) {
     assert.throws(() => addExpense(emptyState(), { ...base, ...bad }, opts()), ExpenseError, JSON.stringify(bad));
   }
   assert.throws(() => addExpense(state, { ...base, id: expense.id }, opts()), { code: 'DUPLICATE' });

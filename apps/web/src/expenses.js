@@ -8,7 +8,7 @@ export const MAX_EXPENSES = 20000;
 const MAX_CENTS = 10 ** 11;
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 // eslint-disable-next-line no-control-regex
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿]/;
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
 const CATEGORIES = new Set(['', 'food', 'transport', 'housing', 'health', 'shopping', 'other']);
 
 export class ExpenseError extends Error {

@@ -18,12 +18,17 @@ const params = (message) => Object.assign(new Error(message), { code: 'params' }
 
 /**
  * Policy hook for createBridge: looks the agent up in the CURRENT vault state on every call.
- * @param {{getState: () => {agents?: object[]}, agentId: string, now?: () => number}} o
+ * @param {{getState: () => {agents?: object[]}, agentId: string, now?: () => number, trusted?: () => boolean}} o
+ *   `trusted` should return false while the app has an unverified first sync pending (see app.firstSyncPending): every call is then denied.
  * @returns {{evaluate: (req: object, counters: {writesThisHour:number, writesTotal:number}) => object}}
  */
-export function policyFromVault({ getState, agentId, now = Date.now }) {
+export function policyFromVault({ getState, agentId, now = Date.now, trusted = () => true }) {
   if (typeof getState !== 'function' || typeof agentId !== 'string') throw new TypeError('getState and agentId are required');
-  return { evaluate: (req, counters) => decideForAgent(getState(), agentId, req, counters, { now }) };
+  return {
+    evaluate: (req, counters) => (trusted()
+      ? decideForAgent(getState(), agentId, req, counters, { now })
+      : { decision: 'deny', reason: 'this copy of the vault is not verified yet', ruleId: 'state-unverified' }),
+  };
 }
 
 const toBridge = (e) => ({ id: e.id, date: e.date, amount_cents: e.amountCents, category: e.category, merchant: e.description });

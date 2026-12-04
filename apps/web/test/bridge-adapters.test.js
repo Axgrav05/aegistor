@@ -116,7 +116,7 @@ test('edit: "ask" needs human approval, then maps merchant/amount; notes and rec
 
 test('delete: refused under EVERY template by policy, and by the vault adapter even if policy were bypassed', async () => {
   for (const template of ['read_only', 'log_expenses', 'everything_except_delete']) {
-    const r = await rig({ template, bridgeOver: { approve: async () => true, stepup: async () => true } });
+    const r = await rig({ template, bridgeOver: { approve: async () => true, stepup: async (q) => ({ verified: true, action: q.action, nonce: q.nonce, requestDigest: q.requestDigest }) } });
     const d = await r.call('delete_expense', { idempotency_key: 'key-00000001', id: 'e1' });
     assert.equal(d.result.isError, true, template);
     assert.match(txt(d), /Denied by policy/);
@@ -127,7 +127,7 @@ test('delete: refused under EVERY template by policy, and by the vault adapter e
 });
 
 test('export needs approval AND a human step-up; without the step-up hook it is refused', async () => {
-  const withBoth = await rig({ template: 'everything_except_delete', bridgeOver: { approve: async () => true, stepup: async () => true } });
+  const withBoth = await rig({ template: 'everything_except_delete', bridgeOver: { approve: async () => true, stepup: async (q) => ({ verified: true, action: q.action, nonce: q.nonce, requestDigest: q.requestDigest }) } });
   const ok = await withBoth.call('export_all', {});
   assert.equal(ok.result.isError, false);
   assert.equal(body(ok).items.length, 3);
@@ -135,7 +135,7 @@ test('export needs approval AND a human step-up; without the step-up hook it is 
   const refused = await noStepup.call('export_all', {});
   assert.equal(refused.result.isError, true);
   assert.equal(body(refused).code, 'STEPUP_REQUIRED');
-  const lessPowerful = await rig({ template: 'log_expenses', bridgeOver: { approve: async () => true, stepup: async () => true } });
+  const lessPowerful = await rig({ template: 'log_expenses', bridgeOver: { approve: async () => true, stepup: async (q) => ({ verified: true, action: q.action, nonce: q.nonce, requestDigest: q.requestDigest }) } });
   assert.match(txt(await lessPowerful.call('export_all', {})), /Denied by policy/);
 });
 

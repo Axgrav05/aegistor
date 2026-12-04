@@ -105,6 +105,7 @@ export function createEncryptedStore({ session, userId, transport, memory, lock,
   let dirty = false; // local changes not yet acknowledged by the server
   let lastGetRev = 0;
   let mergedResult = null;
+  let firstContact = false; // no trust anchor existed on this device and the server already held a vault
 
   // The worker only reveals the rev on GET; remember it so the merge callback can seal at (server rev + 1).
   const tracked = {
@@ -134,16 +135,20 @@ export function createEncryptedStore({ session, userId, transport, memory, lock,
     get rev() { return rev; },
     get dirty() { return dirty; },
     get isOpen() { return state !== null; },
+    /** True when this load was the FIRST ever contact from this device with a non-empty server vault: the server could be showing an old copy. */
+    get unverifiedFirstSync() { return firstContact; },
     get state() { need(); return structuredClone(state); },
 
     /** Pull + authenticate + decrypt. A brand-new vault (empty server) starts at rev 0. Unsynced local edits are merged, not lost. */
     async load() {
       let snap;
+      const anchored = (await memory.load()).lastSeenRev !== null;
       try { snap = await client.get(); } catch (e) {
         if (codeOf(e) === EMPTY_STATE) { if (state === null) state = emptyState(); return state; }
         throw e;
       }
       const remote = await openAt(snap.envelope, snap.rev);
+      if (!anchored && snap.rev > 0) firstContact = true;
       state = dirty && state ? mergeStates(remote, state) : remote;
       rev = snap.rev;
       return structuredClone(state);

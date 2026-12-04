@@ -5,6 +5,7 @@ import { validate, isRealDate } from './validate.js';
 import { createAuditLog, digest } from './audit.js';
 import { createWriteCounters, HOUR_MS } from './counters.js';
 import { stepupForTool } from '../../anomaly-engine/src/operations.js';
+import { renderRequest } from './display.js';
 
 /** Hooks (approve, stepup) get a deep-frozen COPY of the arguments, so nothing they do can change what is executed. */
 function freezeClone(v) {
@@ -71,10 +72,11 @@ const rowHints = (r) => ({
  * @property {(req:object)=>Promise<boolean|{approved:boolean, nonce?:string, requestDigest?:string}>} [approve]
  *   human-approval hook; absent => ask denies. The request carries a one-time `nonce` and `requestDigest`;
  *   an approval is bound to that request and consumed on first use. Echoing a different nonce/digest denies.
- * @property {(req:object)=>Promise<boolean|{verified:boolean, action?:string, nonce?:string, requestDigest?:string}>} [stepup]
+ * @property {(req:object)=>Promise<{verified:boolean, action:string, nonce:string, requestDigest:string}>} [stepup]
  *   human-only step-up hook for tools whose TOOL_STEPUP action is non-null (delete_expense, export_all). The host
- *   must get a fresh user-verified WebAuthn gesture and verify it; the bridge never sees a token. Absent hook,
- *   timeout, error, refusal, a wrong action, or a nonce/digest that is not echoed correctly all deny. Single use.
+ *   must get a fresh user-verified WebAuthn gesture and verify it; the bridge never sees a token. The answer MUST echo
+ *   the request's action, nonce and requestDigest (a bare `true` is refused). Absent hook, timeout, error, refusal or a
+ *   wrong/missing echo all deny. Single use. The request carries `display` (sanitised text to show the human).
  * @property {number} [approveTimeoutMs]
  * @property {{max:number, windowMs:number}} [approvalRateLimit] cap on human prompts; every denied, invalid
  *   or asking call counts toward it (default 10 per 60s)
@@ -192,12 +194,11 @@ export function createBridge(opts) {
         new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), approveTimeout); }),
       ]);
       if (res === 'timeout') return 'stepup-timeout';
-      const verified = res === true || res?.verified === true;
+      // STRICT: the answer must be an object that echoes this exact request (nonce, digest, action). A bare `true`
+      // would be a hook that approves everything without having looked at what it was shown.
+      const echoOk = isObj(res) && res.verified === true && res.nonce === nonce && res.requestDigest === requestDigest && res.action === action;
       const bound = pendingStepups.get(nonce) === requestDigest;
-      const echoOk = !isObj(res) || ((res.nonce === undefined || res.nonce === nonce)
-        && (res.requestDigest === undefined || res.requestDigest === requestDigest)
-        && (res.action === undefined || res.action === action));
-      return verified && bound && echoOk ? 'stepup-ok' : 'stepup-denied';
+      return echoOk && bound ? 'stepup-ok' : 'stepup-denied';
     } catch {
       return 'stepup-denied';
     } finally {
@@ -405,7 +406,7 @@ export function createBridge(opts) {
       }
       const nonce = randomBytes(16).toString('hex');
       const requestDigest = digest({ agentId, tool: def.name, scope: def.scope, args, nonce });
-      finalDecision = await askHuman({ agentId, tool: def.name, scope: def.scope, argsDigest, args: freezeClone(args), reason: decision.reason, nonce, requestDigest });
+      finalDecision = await askHuman({ agentId, tool: def.name, scope: def.scope, argsDigest, args: freezeClone(args), reason: decision.reason, nonce, requestDigest, display: renderRequest({ agentId, tool: def.name, scope: def.scope, args, requestDigest }) });
       if (finalDecision !== 'ask-approved') {
         log(finalDecision, 'denied');
         const why = { 'ask-no-hook': 'no approval channel available', 'ask-timeout': 'approval timed out', 'ask-denied': 'approval refused' }[finalDecision];
@@ -434,7 +435,7 @@ export function createBridge(opts) {
       }
       const nonce = randomBytes(16).toString('hex');
       const requestDigest = digest({ agentId, tool: def.name, action: stepAction, args, nonce, stepup: true });
-      const su = await stepupHuman({ agentId, tool: def.name, action: stepAction, argsDigest, args: freezeClone(args), nonce, requestDigest });
+      const su = await stepupHuman({ agentId, tool: def.name, action: stepAction, argsDigest, args: freezeClone(args), nonce, requestDigest, display: renderRequest({ agentId, tool: def.name, scope: def.scope, action: stepAction, args, requestDigest }) });
       if (su !== 'stepup-ok') {
         log(su, 'denied');
         const why = { 'stepup-no-hook': 'no step-up channel available', 'stepup-timeout': 'step-up timed out', 'stepup-denied': 'step-up refused' }[su];

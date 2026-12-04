@@ -141,3 +141,14 @@ test('default isUser: role "user" token without signature is user; agent/no role
   assert.equal(r.status, 200);
   assert.equal(s.events.at(-1).actorKind, 'declared');
 });
+
+test('AGENT_KEYS: weak Ed25519 keys (small order, non-point, torsion-mixed) are refused at parse time', () => {
+  const entry = (x) => JSON.stringify({ 'https://agent.example': [{ keyid: 'k1', publicKey: { kty: 'OKP', crv: 'Ed25519', x }, expires: Math.floor(Date.now() / 1000) + 3600 }] });
+  const b64 = (hex) => Buffer.from(hex, 'hex').toString('base64url');
+  for (const hex of [
+    '0100000000000000000000000000000000000000000000000000000000000000', // identity
+    'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', // order 2
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a', // order 8
+    'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', // non-canonical
+  ]) assert.throws(() => parseAgentKeys(entry(b64(hex))), /valid Ed25519 point/, hex);
+});

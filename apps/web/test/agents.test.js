@@ -316,3 +316,32 @@ test('labels with control, invisible or direction-changing characters are refuse
   rec.label = 'Safe\u202Etpircs'; rec.policy.label = rec.label;
   assert.throws(() => validateAgentRecord(rec), code('BAD_STATE'));
 });
+
+test('weak or malformed public keys are refused at connect: small order, torsion-mixed, not a point', async () => {
+  const jwk = (bytes) => ({ kty: 'OKP', crv: 'Ed25519', x: Buffer.from(bytes).toString('base64url') });
+  const hex = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
+  const weak = [
+    hex('0100000000000000000000000000000000000000000000000000000000000000'), // identity: any signature would verify
+    hex('ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'), // order 2
+    hex('c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a'), // order 8
+    hex('edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'), // non-canonical
+  ];
+  for (const b of weak) await assert.rejects(connect(emptyState(), { publicKey: jwk(b) }), code('BAD_KEY'));
+  // a real key is still fine
+  await assert.doesNotReject(connect(emptyState()));
+});
+
+test('labels must use ONE writing system: look-alike mixes are refused, single scripts are fine', async () => {
+  for (const label of ['\u0421laude', 'Cl\u0430ude', 'g\u03BFogle', 'Pаypal']) {
+    await assert.rejects(connect(emptyState(), { label }), code('INVALID'), label);
+  }
+  for (const label of ['Claude desktop 2', 'Café assistant', '\u041F\u043E\u043C\u043E\u0449\u043D\u0438\u043A', '\u03A6\u03AF\u03BB\u03BF\u03C2', '\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8\u6A5F', 'Bot #7 (work)']) {
+    await assert.doesNotReject(connect(emptyState(), { label }), label);
+  }
+});
+
+test('an agent that calls the server directly can last at most 90 days; local-only agents can last longer', async () => {
+  await assert.rejects(connect(emptyState(), { signatureAgent: 'https://agent.example', expiresAt: IN(100 * DAY) }), code('INVALID'));
+  await assert.doesNotReject(connect(emptyState(), { signatureAgent: 'https://agent.example', expiresAt: IN(89 * DAY) }));
+  await assert.doesNotReject(connect(emptyState(), { expiresAt: IN(300 * DAY) }));
+});

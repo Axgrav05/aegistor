@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Plain-DOM glue. NOT covered by automated tests and NOT verified in a real browser. All rendering uses
 // textContent / value (never innerHTML). Logic lives in the tested modules.
-import { createApp, describeUnlockError } from './app.js';
+import { createApp, describeUnlockError, FIRST_SYNC_MESSAGE } from './app.js';
 import { readWorkerOrigin } from './config.js';
 import { parsePairFragment, stripFragment, PAIR_MESSAGES, messageFor, formatCountdown } from './pairing.js';
 import { STEPUP_MESSAGES, stepUpMessage, stepUpLeft, StepUpError } from './stepup.js';
@@ -167,7 +167,7 @@ function agentsView() {
     if (agents.length === 0) list.append(el('li', { textContent: 'No agents connected.' }));
     for (const a of agents) {
       const title = AGENT_TEMPLATES.find((x) => x.id === a.template)?.title ?? a.template;
-      const row = el('li', { textContent: `${a.label}: ${title}, ${a.status}, ${a.status === 'revoked' ? 'revoked' : 'expires'} ${(a.status === 'revoked' ? new Date(a.revokedAt) : new Date(a.policy.expiresAt)).toLocaleString()} ` });
+      const row = el('li', { textContent: `${a.label} (key ${a.keyid.slice(0, 8)}): ${title}, ${a.status}, ${a.status === 'revoked' ? 'revoked' : 'expires'} ${(a.status === 'revoked' ? new Date(a.revokedAt) : new Date(a.policy.expiresAt)).toLocaleString()} ` });
       if (a.status !== 'revoked') {
         row.append(el('button', { textContent: 'Revoke', onclick: async () => {
           try { await app.revokeAgent(a.agentId); out.textContent = `${a.label} was revoked. It is blocked on this device now.`; redraw(); } catch (e) { out.textContent = agentMessage(e); }
@@ -217,7 +217,7 @@ function agentsView() {
     el('p', { textContent: 'Revoking blocks an agent on this device immediately. An agent that calls your server directly stays allowed until you set the key list below as your server\'s AGENT_KEYS secret and redeploy. Paste only PUBLIC keys; never a private key.' }),
     labeled('Server key list (AGENT_KEYS)', keysBox));
 }
-const agentMessage = (e) => (e instanceof StepUpError ? stepUpMessage(e) : e instanceof AgentError ? e.message : e?.code === 'LOCKED' ? 'The app is locked.' : 'Could not complete that. Nothing was changed.');
+const agentMessage = (e) => (e instanceof StepUpError ? stepUpMessage(e) : e instanceof AgentError ? e.message : e?.code === 'FIRST_SYNC_UNVERIFIED' ? FIRST_SYNC_MESSAGE : e?.code === 'LOCKED' ? 'The app is locked.' : 'Could not complete that. Nothing was changed.');
 
 function mainView(note) {
   const list = el('ul');
@@ -252,7 +252,11 @@ function mainView(note) {
   } });
 
   const add_device = addDeviceView();
-  show(el('h1', { textContent: 'Expenses' }), el('p', { textContent: `Total ${fmt(app.total())}` }), list,
+  const firstSync = app.firstSyncPending
+    ? [el('fieldset', { id: 'first-sync' }, el('legend', { textContent: 'Check this copy first' }), el('p', { className: 'error', textContent: FIRST_SYNC_MESSAGE }),
+      el('button', { id: 'first-sync-accept', textContent: 'I checked: this copy is current', onclick: async () => { try { await app.acceptFirstSync(); render('Thanks. Agent changes are enabled on this device.'); } catch (e) { out.replaceChildren(err(e)); } } }))]
+    : [];
+  show(...firstSync, el('h1', { textContent: 'Expenses' }), el('p', { textContent: `Total ${fmt(app.total())}` }), list,
     el('fieldset', {}, el('legend', { textContent: 'Add' }), date, desc, amt, add),
     el('fieldset', {}, el('legend', { textContent: 'Receipt' }), rtext, parse, rbox),
     ...(app.usingWorker ? [add_device, stepUpView()] : []),

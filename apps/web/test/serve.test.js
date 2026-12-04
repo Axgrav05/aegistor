@@ -19,6 +19,7 @@ test('resolveAllowed: allowlist only, no traversal or other repo files', () => {
   assert.equal(resolveAllowed('/packages/crypto-core/src/index.js'), 'packages/crypto-core/src/index.js');
   assert.equal(resolveAllowed('/apps/web/src/app.js'), 'apps/web/src/app.js');
   assert.equal(resolveAllowed('/packages/agent-policy/src/index.js'), 'packages/agent-policy/src/index.js'); // agents.js imports it
+  assert.equal(resolveAllowed('/packages/agent-identity/src/key.js'), 'packages/agent-identity/src/key.js'); // agents.js imports it
   for (const bad of ['/SECURITY.md', '/.docs/11-review-log.md', '/apps/web/package.json', '/apps/web/test/helpers.js', '/apps/web/src/../../../SECURITY.md',
     '/packages/crypto-core/package.json', '/packages/agent-policy/package.json', '/packages/anomaly-engine/src/index.js', '/packages/mcp-bridge/src/server.js', '/apps/worker/src/index.js', '/packages/receipts/src/%2e%2e/x.js', '/apps/web/src/a.js/']) {
     assert.equal(resolveAllowed(bad), null, bad);

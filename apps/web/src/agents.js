@@ -10,15 +10,24 @@
 import {
   SCOPES, TOOL_SCOPE, KNOWN_TOOLS, validatePolicy, evaluate, readOnly, appendOnly, buildPolicy, parseInstant,
 } from '../../../packages/agent-policy/src/index.js';
+import { validateEd25519PublicKey } from '../../../packages/agent-identity/src/key.js';
 
 export const MAX_ACTIVE_AGENTS = 20;
 export const MAX_AGENT_RECORDS = 100; // active + revoked tombstones
 export const MIN_EXPIRY_MS = 60 * 60 * 1000;
 export const MAX_EXPIRY_MS = 366 * 24 * 60 * 60 * 1000;
+/** An agent that calls the server directly stays trusted there until AGENT_KEYS is re-set and redeployed, so it gets a shorter ceiling. */
+export const MAX_DIRECT_EXPIRY_MS = 90 * 24 * 60 * 60 * 1000;
 const LABEL_MAX = 120;
 // Control, bidi-override, zero-width, line/paragraph separator and invisible Unicode "tag" characters. Any of these
 // can make a label display differently from what it is (or hide text in it), so they are refused outright.
 // eslint-disable-next-line no-control-regex
+const LABEL_SCRIPTS = Object.freeze([
+  /\p{scx=Latin}/u, /\p{scx=Cyrillic}/u, /\p{scx=Greek}/u, /\p{scx=Armenian}/u, /\p{scx=Hebrew}/u, /\p{scx=Arabic}/u,
+  /\p{scx=Devanagari}/u, /\p{scx=Thai}/u, /\p{scx=Hangul}/u, /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u,
+]);
+/** Letters must come from ONE writing system (e.g. Latin with a Cyrillic look-alike is refused). Digits, spaces and punctuation are free. */
+const singleScript = (label) => { const letters = [...label].filter((c) => /\p{L}/u.test(c)); return letters.length === 0 || LABEL_SCRIPTS.some((re) => letters.every((c) => re.test(c))); };
 const LABEL_BAD_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|[\u{E0000}-\u{E007F}]/u;
 const X_RE = /^[A-Za-z0-9_-]{43}$/;
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -179,10 +188,14 @@ export async function connectAgent(state, input, { now = Date.now } = {}) {
   const label = typeof input.label === 'string' ? input.label.trim() : '';
   if (label.length < 1 || label.length > LABEL_MAX) bad('INVALID', 'Give the agent a name (up to 120 characters).');
   if (LABEL_BAD_RE.test(label)) bad('INVALID', 'The name cannot contain control, invisible or direction-changing characters.');
+  if (!singleScript(label)) bad('INVALID', 'Use letters from one writing system only, so the name cannot imitate another.');
   if (!TEMPLATE_IDS.includes(input.template)) bad('INVALID', 'Choose a permission level.');
   const publicKey = parsePublicKey(input.publicKey);
+  const keyCheck = validateEd25519PublicKey(publicKey.x);
+  if (!keyCheck.ok) bad('BAD_KEY', 'That is not a valid Ed25519 public key (it is malformed, or a weak key that would let others forge its signatures).');
   const expiresAt = parseExpiry(input.expiresAt, t);
   const signatureAgent = parseSignatureAgent(input.signatureAgent);
+  if (signatureAgent !== null && Date.parse(expiresAt) > t + MAX_DIRECT_EXPIRY_MS) bad('INVALID', 'An agent that calls your server directly can last at most 90 days, because the server keeps trusting its key until you redeploy.');
   const agents = state.agents ?? [];
   const active = agents.filter((a) => agentStatus(a, t) === 'active').length;
   if (active >= MAX_ACTIVE_AGENTS) bad('LIMIT', 'Too many active agents. Revoke one first.');
