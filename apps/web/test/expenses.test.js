@@ -64,7 +64,9 @@ test('encode/decode round trip and strict decode rejection', () => {
   assert.deepEqual(decodeState(encodeState(state)), state);
   const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
   assert.throws(() => decodeState(new Uint8Array([0xff, 0xfe])), { code: 'BAD_STATE' });
-  assert.throws(() => decodeState(enc({ schema: 2, expenses: [] })), { code: 'BAD_STATE' });
+  assert.throws(() => decodeState(enc({ schema: 3, expenses: [], agents: [] })), { code: 'BAD_STATE' });
+  assert.deepEqual(decodeState(enc({ schema: 1, expenses: [] })), { schema: 2, expenses: [], agents: [] }); // schema 1 upgrades
+  assert.throws(() => decodeState(enc({ schema: 1, expenses: [], agents: [] })), { code: 'BAD_STATE' });
   assert.throws(() => decodeState(enc({ schema: 1, expenses: [{ id: 'a' }] })), { code: 'BAD_STATE' });
   const e = state.expenses[0];
   assert.throws(() => decodeState(enc({ schema: 1, expenses: [e, e] })), { code: 'BAD_STATE' });

@@ -13,7 +13,8 @@ import { precacheList, cacheNameFor } from '../sw/sw-core.js';
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = path.resolve(WEB, '../..');
-const SPEC_RE = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\2/g;
+// `from` only counts when it is not itself the end of a string literal (e.g. ['categories', 'from', 'to'])
+const SPEC_RE = /((?<!['"`])\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\2/g;
 
 /** Imports found in module source: [{spec, start, end}] covering just the specifier text. */
 export function findImports(src) {

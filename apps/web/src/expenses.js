@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: UNLICENSED
 // Pure expense state operations. The whole state is one JSON blob that gets encrypted as a unit.
 // Amounts are integer cents. All functions return new state objects.
+import { mergeAgents, decodeAgents } from './agents.js';
 
-export const STATE_SCHEMA = 1;
+export const STATE_SCHEMA = 2; // 2 adds `agents`; schema 1 (no agents) is still read and upgraded
 export const MAX_EXPENSES = 20000;
 const MAX_CENTS = 10 ** 11;
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -15,7 +16,7 @@ export class ExpenseError extends Error {
   constructor(code, message) { super(message); this.name = 'ExpenseError'; this.code = code; }
 }
 
-export const emptyState = () => ({ schema: STATE_SCHEMA, expenses: [] });
+export const emptyState = () => ({ schema: STATE_SCHEMA, expenses: [], agents: [] });
 
 function isCalendarDate(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
@@ -79,7 +80,7 @@ export function mergeStates(a, b) {
     if (!c || e.updatedAt > c.updatedAt || (e.updatedAt === c.updatedAt && JSON.stringify(e) > JSON.stringify(c))) byId.set(e.id, e);
   }
   if (byId.size > MAX_EXPENSES) throw new ExpenseError('LIMIT', 'too many expenses');
-  return { schema: STATE_SCHEMA, expenses: [...byId.values()] };
+  return { schema: STATE_SCHEMA, expenses: [...byId.values()], agents: mergeAgents(a.agents, b.agents) };
 }
 
 export const encodeState = (state) => new TextEncoder().encode(JSON.stringify(state));
@@ -88,7 +89,10 @@ export const encodeState = (state) => new TextEncoder().encode(JSON.stringify(st
 export function decodeState(bytes) {
   let s;
   try { s = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { throw new ExpenseError('BAD_STATE', 'state is not valid JSON'); }
-  if (!s || s.schema !== STATE_SCHEMA || !Array.isArray(s.expenses) || s.expenses.length > MAX_EXPENSES) throw new ExpenseError('BAD_STATE', 'unsupported state shape');
+  if (!s || (s.schema !== STATE_SCHEMA && s.schema !== 1) || !Array.isArray(s.expenses) || s.expenses.length > MAX_EXPENSES) throw new ExpenseError('BAD_STATE', 'unsupported state shape');
+  if (s.schema === 1 && 'agents' in s) throw new ExpenseError('BAD_STATE', 'unsupported state shape');
+  try { s.agents = decodeAgents(s.agents); } catch { throw new ExpenseError('BAD_STATE', 'bad agents'); }
+  s.schema = STATE_SCHEMA;
   const seen = new Set();
   for (const e of s.expenses) {
     if (!e || typeof e.id !== 'string' || !ID_RE.test(e.id) || seen.has(e.id) || !Number.isSafeInteger(e.updatedAt)) throw new ExpenseError('BAD_STATE', 'bad expense entry');

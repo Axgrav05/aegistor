@@ -4,7 +4,8 @@
 import { createApp, describeUnlockError } from './app.js';
 import { readWorkerOrigin } from './config.js';
 import { parsePairFragment, stripFragment, PAIR_MESSAGES, messageFor, formatCountdown } from './pairing.js';
-import { STEPUP_MESSAGES, stepUpMessage, stepUpLeft } from './stepup.js';
+import { STEPUP_MESSAGES, stepUpMessage, stepUpLeft, StepUpError } from './stepup.js';
+import { AGENT_TEMPLATES, GRANTABLE_SCOPES, AgentError } from './agents.js';
 import { registerServiceWorker, showUpdatePrompt } from './sw-register.js';
 
 // Pairing fragment: read it and strip it from the address bar/history IMMEDIATELY (before any await or render).
@@ -150,6 +151,74 @@ function stepUpView() {
   return el('fieldset', {}, el('legend', { textContent: 'Sensitive actions' }), labeled('Action', action), confirm, enable, out);
 }
 
+/**
+ * Connect an agent (locked decision 2). One row per agent with a one-click Revoke. Granting access needs a fresh
+ * passkey confirmation (human only); revoking only tightens access, so it does not. Delete is never offered.
+ */
+function agentsView() {
+  const out = el('p', { id: 'agents-status', textContent: app.stepUpEnabled ? '' : app.usingWorker ? 'Connecting an agent needs a step-up passkey. Enable it under "Sensitive actions" first.' : 'Connecting an agent needs a server connection and a step-up passkey, so it is unavailable in this local-only copy.' });
+  out.setAttribute('role', 'status');
+  out.setAttribute('aria-live', 'polite');
+  const list = el('ul', { id: 'agents-list' });
+  const keysBox = el('textarea', { id: 'agents-keys', rows: 5, readOnly: true });
+  const redraw = () => {
+    list.replaceChildren();
+    const agents = app.agents();
+    if (agents.length === 0) list.append(el('li', { textContent: 'No agents connected.' }));
+    for (const a of agents) {
+      const title = AGENT_TEMPLATES.find((x) => x.id === a.template)?.title ?? a.template;
+      const row = el('li', { textContent: `${a.label}: ${title}, ${a.status}, ${a.status === 'revoked' ? 'revoked' : 'expires'} ${(a.status === 'revoked' ? new Date(a.revokedAt) : new Date(a.policy.expiresAt)).toLocaleString()} ` });
+      if (a.status !== 'revoked') {
+        row.append(el('button', { textContent: 'Revoke', onclick: async () => {
+          try { await app.revokeAgent(a.agentId); out.textContent = `${a.label} was revoked. It is blocked on this device now.`; redraw(); } catch (e) { out.textContent = agentMessage(e); }
+        } }));
+      }
+      list.append(row);
+    }
+    const keys = app.agentKeys();
+    keysBox.value = Object.keys(keys).length ? JSON.stringify(keys, null, 2) : '';
+  };
+
+  const name = el('input', { id: 'agent-name', maxLength: 120, autocomplete: 'off' });
+  const key = el('textarea', { id: 'agent-key', rows: 3, placeholder: '{"kty":"OKP","crv":"Ed25519","x":"..."}', autocomplete: 'off', spellcheck: false });
+  const tmpl = el('select', { id: 'agent-template' }, ...AGENT_TEMPLATES.map((x) => el('option', { value: x.id, textContent: x.title })));
+  const tmplInfo = el('p', { id: 'agent-template-info' });
+  const scopeBoxes = GRANTABLE_SCOPES.map((s) => el('input', { type: 'checkbox', value: s, id: `scope-${s}` }));
+  const custom = el('fieldset', { hidden: true }, el('legend', { textContent: 'Scopes (delete is never available)' }),
+    ...scopeBoxes.map((b) => el('label', {}, b, ` ${b.value}`)));
+  const syncInfo = () => { tmplInfo.textContent = AGENT_TEMPLATES.find((x) => x.id === tmpl.value).description; custom.hidden = tmpl.value !== 'custom'; };
+  tmpl.addEventListener('change', syncInfo);
+  syncInfo();
+  const pad = (n) => String(n).padStart(2, '0');
+  const local = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const expiry = el('input', { id: 'agent-expiry', type: 'datetime-local', value: local(new Date(Date.now() + 30 * 86400000)) });
+  const origin = el('input', { id: 'agent-origin', placeholder: 'https://agent.example (only if it calls your server directly)', autocomplete: 'off' });
+
+  const connect = el('button', { id: 'agent-connect', textContent: 'Connect agent (confirm with passkey)', disabled: !app.stepUpEnabled, onclick: async () => {
+    connect.disabled = true; connect.setAttribute('aria-busy', 'true');
+    out.textContent = STEPUP_MESSAGES.confirming;
+    try {
+      const when = new Date(expiry.value);
+      const r = await app.connectAgent({
+        label: name.value, publicKey: key.value, template: tmpl.value, signatureAgent: origin.value,
+        expiresAt: Number.isNaN(when.getTime()) ? '' : when.toISOString(),
+        ...(tmpl.value === 'custom' ? { scopes: scopeBoxes.filter((b) => b.checked).map((b) => b.value) } : {}),
+      });
+      name.value = ''; key.value = ''; origin.value = '';
+      out.textContent = `${r.agent.label} is connected. It can do only what "${AGENT_TEMPLATES.find((x) => x.id === r.agent.template).title}" allows, until it expires.`;
+      redraw();
+    } catch (e) { out.textContent = agentMessage(e); } finally { connect.disabled = !app.stepUpEnabled; connect.removeAttribute('aria-busy'); }
+  } });
+
+  redraw();
+  return el('fieldset', {}, el('legend', { textContent: 'Connect an agent' }),
+    list, labeled('Name', name), labeled('Agent public key (Ed25519 JWK)', key), labeled('Permission level', tmpl), tmplInfo, custom,
+    labeled('Expires (required, at most a year)', expiry), labeled('Agent address (optional)', origin), connect, out,
+    el('p', { textContent: 'Revoking blocks an agent on this device immediately. An agent that calls your server directly stays allowed until you set the key list below as your server\'s AGENT_KEYS secret and redeploy. Paste only PUBLIC keys; never a private key.' }),
+    labeled('Server key list (AGENT_KEYS)', keysBox));
+}
+const agentMessage = (e) => (e instanceof StepUpError ? stepUpMessage(e) : e instanceof AgentError ? e.message : e?.code === 'LOCKED' ? 'The app is locked.' : 'Could not complete that. Nothing was changed.');
+
 function mainView(note) {
   const list = el('ul');
   for (const e of app.list()) list.append(el('li', { textContent: `${e.date} ${e.description} ${fmt(e.amountCents)}${e.receipt ? ' (receipt)' : ''}` }));
@@ -187,6 +256,7 @@ function mainView(note) {
     el('fieldset', {}, el('legend', { textContent: 'Add' }), date, desc, amt, add),
     el('fieldset', {}, el('legend', { textContent: 'Receipt' }), rtext, parse, rbox),
     ...(app.usingWorker ? [add_device, stepUpView()] : []),
+    agentsView(),
     out, el('button', { textContent: 'Sync', onclick: async () => { try { await app.sync(); render('Synced.'); } catch (e) { out.replaceChildren(err(e)); } } }),
     el('button', { textContent: 'Lock', onclick: () => app.lock() }),
     ...(app.usingWorker ? [forgetButton()] : []));

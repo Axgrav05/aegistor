@@ -25,3 +25,19 @@ Status: skeleton. Logic modules are tested in Node with mocked browser APIs; the
 - `scripts/serve.js`: dev server, node `http` only, 127.0.0.1, path allowlist, CSP header. `WORKER_ORIGIN=https://... npm start`.
 
 Test: `npm test`. License: Apache-2.0 (see root LICENSE).
+
+## Connect an agent (locked decision 2)
+
+`src/agents.js` (pure logic, tested) and the "Connect an agent" panel in `src/main.js` (DOM glue, checked once in a real browser, no automated UI tests).
+
+- **Stored in the encrypted vault** (state schema 2, `agents`; schema 1 states still load). The server never sees names, keys or policies.
+- **Templates only:** Read only, Log expenses, Everything except delete, Custom (a bounded subset of scopes). `write:delete` / `delete_expense` can never be granted, enforced in the builder, in record validation and when decoding state.
+- **Expiry is required**, from one hour to 366 days out, with a time zone.
+- **Public Ed25519 keys only, pasted.** Private material is rejected. Fetching a key from a URL is not offered: the app's CSP is `connect-src 'self'`, so the browser could not do it.
+- **Connecting needs a fresh passkey confirmation** (`agent_permission` step-up, asked every time, never cached). With no enrolled step-up passkey, or no server connection, it is refused. **Revoking needs none** (it only tightens access): it writes a tombstone that wins every merge, so a stale device cannot bring an agent back. A revoked key cannot be connected again.
+- `decideForAgent` denies unknown, revoked and expired agents before the policy engine runs; the local MCP bridge is meant to call it. **That wiring is not done yet.**
+- **Server allowlist:** the panel shows the `AGENT_KEYS` JSON (active agents that declared an https origin). Revoking is immediate locally, but the Worker keeps trusting a key until you set that secret and redeploy (locked decision 7).
+- No policy editing in v1: revoke and reconnect.
+
+Not verified: the step-up path with a real authenticator (tests use synthetic assertions), other browsers and mobile.
+

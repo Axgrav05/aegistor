@@ -7,11 +7,12 @@ import { addExpense, editExpense, listExpenses, totalCents } from './expenses.js
 import { startReceipt, expenseFromConfirmed } from './receipt-flow.js';
 import { DEFAULT_AUTO_LOCK_MS, parseWorkerOrigin } from './config.js';
 import { redeemPairCode, createPairLink } from './pairing.js';
+import { connectAgent, revokeAgent, listAgents, agentKeysSecret, AgentError } from './agents.js';
 import { requestStepUp, createStepUpCredential, registerStepUpCredential, parseStoredIds, StepUpError, STEPUP_IDS_KEY, STEPUP_HEADER } from './stepup.js';
 
 export const RECORD_KEY = 'aegistor.vault';
 
-export { StepUpError };
+export { StepUpError, AgentError };
 
 export class AppError extends Error {
   /** @param {'LOCKED'|'ALREADY_SET_UP'|'NO_VAULT'|'TOKEN_MISSING'|'TOKEN_REJECTED'} code */
@@ -219,6 +220,35 @@ export function createApp(deps) {
       const { state, expense } = editExpense(s.state, id, patch, { now });
       return { expense, sync: await s.save(state) };
     },
+
+    /** Connected agents with status (active | expired | revoked). Public keys and policies only; no secrets live here. */
+    agents() { return listAgents(requireOpen().state, { now }); },
+
+    /**
+     * Connect an agent (locked decision 2). Granting access is a permission change, so it needs a FRESH passkey
+     * confirmation for 'agent_permission' first; without an enrolled step-up passkey it is refused (fail closed).
+     * Nothing is stored unless the confirmation succeeds AND the input validates.
+     * @param {{label:string, publicKey:any, template:string, expiresAt:string, signatureAgent?:string, scopes?:string[], filters?:object, limits?:object}} input
+     */
+    async connectAgent(input) {
+      const s = requireOpen();
+      await this.stepUp('agent_permission', { fresh: true });
+      const { state, agent } = await connectAgent(s.state, input, { now });
+      return { agent, sync: await s.save(state) };
+    },
+
+    /** Revoke is immediate and permanent. It only tightens access, so it needs no step-up. */
+    async revokeAgent(agentId) {
+      const s = requireOpen();
+      const { state, agent } = revokeAgent(s.state, agentId, { now });
+      return { agent, sync: await s.save(state) };
+    },
+
+    /**
+     * The AGENT_KEYS secret for the server (active agents that declared an https origin). Revoking an agent here is
+     * immediate for the local bridge; the server keeps trusting a key until this secret is set again and redeployed.
+     */
+    agentKeys() { return agentKeysSecret(requireOpen().state, { now }); },
 
     /** Receipt step 1: parse. Returns a draft; nothing is saved. */
     parseReceipt(text) { requireOpen(); return startReceipt(text); },

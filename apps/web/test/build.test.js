@@ -78,3 +78,8 @@ test('precache list excludes sw.js and /v1, includes shell', async () => {
   assert.ok(r.precache.includes('/') && r.precache.includes('/index.html') && r.precache.includes('/src/main.js'));
   assert.ok(!r.precache.includes('/sw.js') && !r.precache.some((u) => u.startsWith('/v1')));
 });
+
+test('findImports: a quoted word "from" in a string list is not an import', () => {
+  const src = "const K = ['categories', 'from', 'to'];\nimport { a } from './a.js';\nexport * from \"./b.js\";\nconst m = await import('./c.js');";
+  assert.deepEqual(findImports(src).map((i) => i.spec), ['./a.js', './b.js', './c.js']);
+});
