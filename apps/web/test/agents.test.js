@@ -305,3 +305,14 @@ test('templates list is the documented four and ids are unique', () => {
   assert.ok(AGENT_TEMPLATES.every((t) => t.title && t.description));
   assert.ok(new AgentError('INVALID') instanceof Error);
 });
+
+test('labels with control, invisible or direction-changing characters are refused (display spoofing)', async () => {
+  const bads = ['Safe\u202Etpircs', 'Trus\u200Bted', 'a\nb', 'a\u0000b', 'a\tb', 'x\u2028y', 'x\u00ADy', 'x\uFEFFy', 'hid\u{E0041}den', 'a\u2066b'];
+  for (const label of bads) await assert.rejects(connect(emptyState(), { label }), code('INVALID'), JSON.stringify(label));
+  const { agent } = await connect(emptyState(), { label: 'Claude desktop (work)' });
+  assert.equal(agent.label, 'Claude desktop (work)');
+  // a tampered or older state that already carries such a label is rejected when decoded
+  const rec = structuredClone(agent);
+  rec.label = 'Safe\u202Etpircs'; rec.policy.label = rec.label;
+  assert.throws(() => validateAgentRecord(rec), code('BAD_STATE'));
+});

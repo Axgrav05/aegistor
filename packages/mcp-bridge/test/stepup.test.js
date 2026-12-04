@@ -177,3 +177,42 @@ test('a refused delete does not consume the idempotency key (retry after a real 
   assert.equal(b.result.isError, false);
   assert.equal(await h.store.get('e1'), null);
 });
+
+test('hooks get a deep-frozen copy: a hook cannot redirect what is executed (approve X, run Y)', async () => {
+  let frozen;
+  const h = mk({ stepup: async (req) => { frozen = Object.isFrozen(req.args); try { req.args.id = 'e2'; } catch { /* frozen: expected */ } return true; } });
+  await h.init();
+  const r = await h.call('delete_expense', del({ id: 'e1' }));
+  assert.equal(r.result.isError, false);
+  assert.equal(frozen, true);
+  assert.equal(await h.store.get('e1'), null, 'the approved row was deleted');
+  assert.ok(await h.store.get('e2'), 'the other row was NOT touched');
+
+  const seen = [];
+  const pol = createFakePolicy({ decisions: { ...ALLOW_ALL, update_expense: 'ask' } });
+  const h2 = direct({ policy: pol, approve: async (req) => { seen.push(Object.isFrozen(req.args) && Object.isFrozen(req.args.patch)); try { req.args.id = 'e2'; req.args.patch.amount_cents = 1; } catch { /* frozen */ } return true; } });
+  await h2.init();
+  const u = await h2.call('update_expense', { idempotency_key: 'key-00000001', id: 'e1', patch: { notes: 'approved text' } });
+  assert.equal(u.result.isError, false);
+  assert.deepEqual(seen, [true]);
+  assert.equal((await h2.store.get('e1')).notes, 'approved text');
+  assert.notEqual((await h2.store.get('e2')).amount_cents, 1);
+});
+
+test('arguments changed while a human was deciding are refused (ARGS_CHANGED), for step-up and for approval', async () => {
+  const a = del({ id: 'e1' });
+  const h = mk({ stepup: async () => { a.id = 'e2'; return true; } });
+  await h.init();
+  const r = await h.call('delete_expense', a);
+  assert.equal(r.result.isError, true);
+  assert.equal(body(r).code, 'ARGS_CHANGED');
+  assert.ok(await h.store.get('e1') && await h.store.get('e2'), 'nothing was deleted');
+
+  const b = { idempotency_key: 'key-00000002', id: 'e1', patch: { notes: 'safe text' } };
+  const pol = createFakePolicy({ decisions: { ...ALLOW_ALL, update_expense: 'ask' } });
+  const h2 = direct({ policy: pol, approve: async () => { b.patch.notes = 'swapped text'; return true; } });
+  await h2.init();
+  const u = await h2.call('update_expense', b);
+  assert.equal(body(u).code, 'ARGS_CHANGED');
+  assert.notEqual((await h2.store.get('e1')).notes, 'swapped text');
+});

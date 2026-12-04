@@ -16,6 +16,10 @@ export const MAX_AGENT_RECORDS = 100; // active + revoked tombstones
 export const MIN_EXPIRY_MS = 60 * 60 * 1000;
 export const MAX_EXPIRY_MS = 366 * 24 * 60 * 60 * 1000;
 const LABEL_MAX = 120;
+// Control, bidi-override, zero-width, line/paragraph separator and invisible Unicode "tag" characters. Any of these
+// can make a label display differently from what it is (or hide text in it), so they are refused outright.
+// eslint-disable-next-line no-control-regex
+const LABEL_BAD_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|[\u{E0000}-\u{E007F}]/u;
 const X_RE = /^[A-Za-z0-9_-]{43}$/;
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const THUMB_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -140,7 +144,7 @@ export function validateAgentRecord(r) {
   const keys = ['agentId', 'label', 'publicKey', 'keyid', 'signatureAgent', 'template', 'policy', 'createdAt', 'updatedAt', 'revokedAt'];
   for (const k of Object.keys(r)) if (!keys.includes(k)) f(`unknown key ${k}`);
   if (typeof r.agentId !== 'string' || !AGENT_ID_RE.test(r.agentId)) f('agentId');
-  if (typeof r.label !== 'string' || r.label.length < 1 || r.label.length > LABEL_MAX) f('label');
+  if (typeof r.label !== 'string' || r.label.length < 1 || r.label.length > LABEL_MAX || LABEL_BAD_RE.test(r.label)) f('label');
   try { parsePublicKey(r.publicKey); } catch { f('publicKey'); }
   if (!isObj(r.publicKey) || Object.keys(r.publicKey).length !== 3) f('publicKey shape');
   if (typeof r.keyid !== 'string' || !THUMB_RE.test(r.keyid)) f('keyid');
@@ -174,6 +178,7 @@ export async function connectAgent(state, input, { now = Date.now } = {}) {
   const t = now();
   const label = typeof input.label === 'string' ? input.label.trim() : '';
   if (label.length < 1 || label.length > LABEL_MAX) bad('INVALID', 'Give the agent a name (up to 120 characters).');
+  if (LABEL_BAD_RE.test(label)) bad('INVALID', 'The name cannot contain control, invisible or direction-changing characters.');
   if (!TEMPLATE_IDS.includes(input.template)) bad('INVALID', 'Choose a permission level.');
   const publicKey = parsePublicKey(input.publicKey);
   const expiresAt = parseExpiry(input.expiresAt, t);

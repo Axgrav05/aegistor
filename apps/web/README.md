@@ -41,3 +41,21 @@ Test: `npm test`. License: Apache-2.0 (see root LICENSE).
 
 Not verified: the step-up path with a real authenticator (tests use synthetic assertions), other browsers and mobile.
 
+## Bridge adapters (`src/bridge-adapters.js`)
+
+`policyFromVault` and `storeFromVault` run the real MCP bridge over the real vault state and agent records. State is read fresh on every tool call, so a revocation or expiry (including one synced from another device) applies to the agent's very next call. Writes are serialised and saved through a caller-supplied `save`.
+
+The bridge's tools and the vault's data do not match one to one. The adapter refuses what the vault cannot represent instead of dropping it:
+
+| Bridge | Vault | Behaviour |
+|---|---|---|
+| `merchant` | `description` | mapped |
+| `notes` | no such field | refused (`-32602`) |
+| free-text `category` | fixed set (`food`, `transport`, `housing`, `health`, `shopping`, `other`, none) | other values refused |
+| `link_receipt` | human-confirmed receipts tied to the amount | refused: an agent cannot attach a receipt |
+| `delete_expense` | no delete operation | refused (and no template can grant it) |
+
+Consequence to know about: the "Log expenses" and "Everything except delete" templates grant `write:receipt`, but the vault will always refuse it. Treat that scope as unusable until receipts get an agent-safe design.
+
+**Not done:** a process that actually hosts the bridge. A Node bridge cannot reach the vault today: the wrapped keys live in the browser's storage, so a separate process has no way to unlock the vault, and nothing routes `approve` / `stepup` prompts to the app. That needs a key-custody and approval-channel design (see the project notes) before it can be built.
+

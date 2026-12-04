@@ -6,6 +6,14 @@ import { createAuditLog, digest } from './audit.js';
 import { createWriteCounters, HOUR_MS } from './counters.js';
 import { stepupForTool } from '../../anomaly-engine/src/operations.js';
 
+/** Hooks (approve, stepup) get a deep-frozen COPY of the arguments, so nothing they do can change what is executed. */
+function freezeClone(v) {
+  const c = structuredClone(v);
+  const walk = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const x of Object.values(o)) walk(x); } };
+  walk(c);
+  return c;
+}
+
 export const PROTOCOL_VERSION = '2025-06-18';
 
 const E = { PARSE: -32700, INVALID_REQUEST: -32600, METHOD: -32601, PARAMS: -32602, INTERNAL: -32603, NOT_INIT: -32002 };
@@ -397,7 +405,7 @@ export function createBridge(opts) {
       }
       const nonce = randomBytes(16).toString('hex');
       const requestDigest = digest({ agentId, tool: def.name, scope: def.scope, args, nonce });
-      finalDecision = await askHuman({ agentId, tool: def.name, scope: def.scope, argsDigest, args, reason: decision.reason, nonce, requestDigest });
+      finalDecision = await askHuman({ agentId, tool: def.name, scope: def.scope, argsDigest, args: freezeClone(args), reason: decision.reason, nonce, requestDigest });
       if (finalDecision !== 'ask-approved') {
         log(finalDecision, 'denied');
         const why = { 'ask-no-hook': 'no approval channel available', 'ask-timeout': 'approval timed out', 'ask-denied': 'approval refused' }[finalDecision];
@@ -426,7 +434,7 @@ export function createBridge(opts) {
       }
       const nonce = randomBytes(16).toString('hex');
       const requestDigest = digest({ agentId, tool: def.name, action: stepAction, args, nonce, stepup: true });
-      const su = await stepupHuman({ agentId, tool: def.name, action: stepAction, argsDigest, args, nonce, requestDigest });
+      const su = await stepupHuman({ agentId, tool: def.name, action: stepAction, argsDigest, args: freezeClone(args), nonce, requestDigest });
       if (su !== 'stepup-ok') {
         log(su, 'denied');
         const why = { 'stepup-no-hook': 'no step-up channel available', 'stepup-timeout': 'step-up timed out', 'stepup-denied': 'step-up refused' }[su];
@@ -436,6 +444,14 @@ export function createBridge(opts) {
       if (again.decision === 'deny') {
         log('deny', 'denied_after_stepup');
         return { result: toolErr(`Denied by policy after step-up: ${again.reason ?? 'not permitted'}`) };
+      }
+    }
+
+    // 5c. What runs must be exactly what was approved: refuse if the arguments changed while a human was deciding.
+    if (decision.decision === 'ask' || stepAction !== null) {
+      if (digest({ tool: def.name, args }) !== argsDigest) {
+        log('deny', 'args_changed');
+        return { result: toolErr('Refused: the request changed after it was approved', 'ARGS_CHANGED') };
       }
     }
 
