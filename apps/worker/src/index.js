@@ -12,6 +12,7 @@ import { createMemoryReplayStore, defaultReplayStore, replayCacheFromStore } fro
 import { isApiPath, hasAssets, serveStatic } from './static.js';
 import { createPairing, redeemPairing } from './pair.js';
 import { opForRoute, stepupForRoute } from '../../../packages/anomaly-engine/src/operations.js';
+import { postInbox, listInbox, deleteInbox } from './inbox.js';
 import { enrollCredential, listCredentials, deleteCredential, issueChallenge, verifyAssertion, consumeStepup, noCredentials, expectedRp } from './stepup.js';
 
 /**
@@ -50,6 +51,8 @@ const ROUTES = [
   [/^\/v1\/stepup\/challenge$/, '/v1/stepup/challenge', { POST: 'ro' }],
   [/^\/v1\/stepup\/verify$/, '/v1/stepup/verify', { POST: 'ro' }],
   [/^\/v1\/stepup\/consume$/, '/v1/stepup/consume', { POST: 'ro' }],
+  [/^\/v1\/inbox$/, '/v1/inbox', { POST: 'ro', GET: 'rw' }],
+  [/^\/v1\/inbox\/([^/]*)$/, '/v1/inbox/:id', { DELETE: 'rw' }],
 ];
 /** Step-up management routes: only a human session (unsigned request, bearer role "user") may reach them. Not delegable to opts.isUser. */
 const HUMAN_ONLY_TEMPLATES = new Set(['/v1/stepup/credential', '/v1/stepup/credential/:id', '/v1/stepup/challenge', '/v1/stepup/verify', '/v1/stepup/consume']);
@@ -235,7 +238,7 @@ export function createHandler(opts = {}) {
         }
       }
 
-      const ctx = { request, env, storage, now, principal, id: mm[1], selfOrigin, human, addBytes: (n) => { bytes += n; }, audit: (n) => { auditNote = { ...auditNote, ...n }; } };
+      const ctx = { request, env, storage, now, principal, id: mm[1], selfOrigin, human, actorKind, actorId, addBytes: (n) => { bytes += n; }, audit: (n) => { auditNote = { ...auditNote, ...n }; } };
       if (HUMAN_ONLY_TEMPLATES.has(tpl)) ctx.rpId = expectedRp(env, selfOrigin).rpId;
       res = await dispatch(tpl, method, ctx, replayFor(env));
     } catch (err) {
@@ -290,6 +293,9 @@ async function dispatch(tpl, method, c, replay) {
     case 'POST /v1/stepup/challenge': return issueChallenge(c);
     case 'POST /v1/stepup/verify': return verifyAssertion(c, replay);
     case 'POST /v1/stepup/consume': return consumeStepup(c, replay);
+    case 'POST /v1/inbox': return postInbox(c);
+    case 'GET /v1/inbox': return listInbox(c);
+    case 'DELETE /v1/inbox/:id': return deleteInbox(c);
     default: throw new HttpError(404, 'not_found', 'Not found');
   }
 }

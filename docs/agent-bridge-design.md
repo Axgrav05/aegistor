@@ -30,6 +30,7 @@ The two are linked. Wherever the key lives is where the policy runs, and the hum
 | A UI that shows approval and step-up prompts | **not built** |
 | Per-request binding of a step-up to the exact request (`bind` on the challenge, `POST /v1/stepup/consume`, `app.confirmSensitive`, `stepupHookFromApp`) | built, tested with synthetic assertions |
 | Agent templates without `write:receipt` (the vault always refuses it) | built |
+| **Option E, sealed inbox for write-only agents** (`packages/inbox`, Worker `/v1/inbox`, `app.enableAgentInbox` / `app.processInbox`, inbox key and replay memory in the vault) | built, tested with synthetic keys and an in-memory Worker |
 
 The bridge itself is a library plus a stdio JSON-RPC loop. The missing part is everything around it.
 
@@ -159,6 +160,7 @@ calls at "allow" or "deny"), specific, and honest about what they authorise.
 
 ## 9. Build order
 
+0. ~~Option E sealed inbox~~ done (agent to server only; the app opens, verifies, applies policy at ingest).
 1. Loopback transport: proxy, pairing, session encryption, Host/Origin checks, CSP entry. Acceptance: another local
    process or a web page cannot drive the tab; replayed and reordered messages are rejected.
 2. Approval modal wired to `approve` and `stepup`, using the `display` block. Acceptance: hostile text renders inert;
@@ -171,8 +173,7 @@ calls at "allow" or "deny"), specific, and honest about what they authorise.
 
 ## 10. Decisions needed from the owner
 
-1. **Architecture:** the hybrid (option E for write-only agents, option C for read agents), option C alone, or option E
-   alone (strictly agent-to-server, no read-capable agents in v1)? Open.
+1. **Architecture:** DECIDED, the hybrid (option E for write-only agents, option C for read agents). E is built; C is next.
 2. **Is "the app must be open and unlocked while an agent works" acceptable?** Only matters if option C is kept for reads. Open.
 3. **CSP** `connect-src ws://127.0.0.1:*`: approved, but only needed if option C is built.
 4. **Request-bound step-up:** approved and built.

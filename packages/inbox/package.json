@@ -1,0 +1,11 @@
+{
+  "name": "@aegistor/inbox",
+  "version": "0.1.0",
+  "description": "Sealed inbox: a write-only agent drops an encrypted, signed proposal; only the vault owner can open it (WebCrypto only)",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": { ".": "./src/index.js" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "license": "Apache-2.0"
+}

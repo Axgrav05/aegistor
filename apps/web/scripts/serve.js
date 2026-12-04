@@ -15,7 +15,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const ALLOWED = [
   /^\/apps\/web\/(index\.html|styles\.css)$/,
   /^\/apps\/web\/src\/[A-Za-z0-9_-]+\.js$/,
-  /^\/packages\/(crypto-core|recovery|passkey-unlock|sync-client|receipts|agent-policy|agent-identity)\/src\/[A-Za-z0-9_-]+\.js$/,
+  /^\/packages\/(crypto-core|recovery|passkey-unlock|sync-client|receipts|agent-policy|agent-identity|inbox)\/src\/[A-Za-z0-9_-]+\.js$/,
 ];
 
 /** @returns {string|null} repo-relative file path for an allowed URL path, else null */

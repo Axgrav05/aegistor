@@ -68,3 +68,14 @@ Receipts: no agent template or custom scope grants `write:receipt` any more (and
 (`POST /v1/stepup/consume`). Nothing is cached; every call needs its own gesture; bad input is refused before any prompt.
 `stepupHookFromApp(confirm)` turns it into the `stepup` hook the MCP bridge expects (any failure answers `verified:false`).
 Synthetic assertions only; not verified with a real authenticator.
+
+## Sealed inbox for write-only agents (`app.enableAgentInbox`, `app.processInbox`)
+
+`enableAgentInbox()` creates the vault's inbox key (kept only in the encrypted vault) and returns the PUBLIC key plus its
+fingerprint to hand to the agent out of band. `processInbox()` pulls pending items from the server, opens them locally, verifies
+the agent's signature against the connected agent record, applies that agent's policy (scope, filters, hourly and total caps,
+expiry, revocation), adds what is allowed, saves, and removes items from the server only once the server has acknowledged the vault
+change. Replays are blocked by a bounded `seen` list inside the vault. Only `add_expense` is possible this way; anything the policy
+would have to ask a human about is refused (an offline agent cannot be asked). Blocked while a first sync is unverified.
+Synthetic assertions only; not audited.
+

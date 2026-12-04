@@ -38,6 +38,9 @@ export const ROUTE_OPERATION = Object.freeze({
   "POST /v1/stepup/challenge": "auth",
   "POST /v1/stepup/verify": "auth",
   "POST /v1/stepup/consume": "auth",
+  "POST /v1/inbox": "write",
+  "GET /v1/inbox": "read",
+  "DELETE /v1/inbox/:id": "write", // acknowledges a queued proposal after ingest; never vault data, so not the delete class
 });
 
 /**
@@ -79,6 +82,9 @@ export const ROUTE_STEPUP = Object.freeze({
   "POST /v1/stepup/challenge": null,
   "POST /v1/stepup/verify": null,
   "POST /v1/stepup/consume": null,
+  "POST /v1/inbox": null,
+  "GET /v1/inbox": null,
+  "DELETE /v1/inbox/:id": null,
 });
 
 /** MCP tool -> step-up action. Agents (MCP bridge) can never hold a step-up token; these stay human-only / need approval. */

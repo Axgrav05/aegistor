@@ -8,6 +8,7 @@ import { startReceipt, expenseFromConfirmed } from './receipt-flow.js';
 import { DEFAULT_AUTO_LOCK_MS, parseWorkerOrigin } from './config.js';
 import { redeemPairCode, createPairLink } from './pairing.js';
 import { connectAgent, revokeAgent, listAgents, agentKeysSecret, AgentError } from './agents.js';
+import { ensureInboxKey, agentInboxInfo, ingestInbox } from './inbox.js';
 import { requestStepUp, consumeStepUp, createStepUpCredential, registerStepUpCredential, parseStoredIds, StepUpError, STEPUP_IDS_KEY, STEPUP_HEADER, STEPUP_ACTIONS } from './stepup.js';
 
 export const RECORD_KEY = 'aegistor.vault';
@@ -278,6 +279,47 @@ export function createApp(deps) {
      * immediate for the local bridge; the server keeps trusting a key until this secret is set again and redeployed.
      */
     agentKeys() { const s = requireOpen(); if (firstSyncPending) throw new AppError('FIRST_SYNC_UNVERIFIED', FIRST_SYNC_MESSAGE); return agentKeysSecret(s.state, { now }); },
+
+    /**
+     * Sealed inbox for write-only agents (design option E). Creates the vault's inbox key on first use and returns what an
+     * agent needs to seal to this vault (PUBLIC key and its fingerprint; hand both to the agent out of band, never fetch the
+     * key from the server). Gated by the first-sync check because the key becomes part of the vault.
+     */
+    async enableAgentInbox() {
+      const s = requireOpen();
+      if (firstSyncPending) throw new AppError('FIRST_SYNC_UNVERIFIED', FIRST_SYNC_MESSAGE);
+      const { state, created } = await ensureInboxKey(s.state, { now });
+      if (created) await s.save(state);
+      return agentInboxInfo(created ? state : s.state);
+    },
+
+    /**
+     * Pull pending proposals from the server, open and verify them locally, apply each agent's policy, add what is allowed,
+     * save, and only THEN remove finished items from the server (replays are also blocked inside the vault).
+     * @returns {Promise<{accepted: number, rejected: {itemId:string, reason:string}[], pending: number}>}
+     */
+    async processInbox() {
+      const s = requireOpen();
+      if (firstSyncPending) throw new AppError('FIRST_SYNC_UNVERIFIED', FIRST_SYNC_MESSAGE);
+      if (!token) throw new AppError('NOT_SIGNED_IN', 'sign in first');
+      const init = (method) => ({ method, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { authorization: `Bearer ${token}` } });
+      const res = await fetchFn(`${workerOrigin}/v1/inbox`, init('GET'));
+      if (res.status === 401) token = null;
+      if (!res.ok) throw new AppError('INBOX_FETCH_FAILED', 'could not read the inbox');
+      let items;
+      try { items = (await res.json()).items; } catch { items = null; }
+      if (!Array.isArray(items)) throw new AppError('INBOX_FETCH_FAILED', 'unexpected inbox response');
+      const out = await ingestInbox(s.state, items, { now });
+      // Remove items from the server ONLY once the vault change is acknowledged by the server. An offline or failed save keeps
+      // them queued; the vault's own replay memory turns the next run into a harmless no-op for anything already applied.
+      let durable = true;
+      if (out.state !== s.state) { const r = await s.save(out.state); durable = !!r && r.status === 'synced'; }
+      for (const id of durable ? out.ack : []) {
+        if (!/^[0-9a-f]{16}-\d{13}-[0-9a-f]{8}$/.test(id)) continue;
+        try { await fetchFn(`${workerOrigin}/v1/inbox/${id}`, init('DELETE')); } catch { /* best effort; the vault already remembers the proposal */ }
+      }
+      return { accepted: out.accepted.length, rejected: out.rejected, pending: durable ? items.length - out.ack.length : items.length };
+    },
 
     /** Receipt step 1: parse. Returns a draft; nothing is saved. */
     parseReceipt(text) { requireOpen(); return startReceipt(text); },

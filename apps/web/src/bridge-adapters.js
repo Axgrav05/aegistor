@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Adapters that let the MCP bridge (packages/mcp-bridge) run against the REAL vault state and the REAL agent
+// Adapters that let the MCP bridge (the mcp-bridge package) run against the REAL vault state and the REAL agent
 // records, instead of test doubles. Pure logic: the caller supplies `getState()` (fresh on every call, so a
 // revocation or expiry takes effect on the very next tool call) and `save(state)` (persist/sync).
 // What the vault cannot represent is refused loudly, never silently dropped:

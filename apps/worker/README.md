@@ -130,6 +130,13 @@ against an enrolled public key. Agents can never obtain it. Code: `src/stepup.js
   `role:"user"` (the default) from an agent bearer or signed request is 403 `human_required`; agents may only create `role:"agent"` pairings. Paired `role:"user"`
   devices are `rw` at most (never admin), may request step-up challenges, and cannot enroll credentials.
 
+### Sealed inbox (`/v1/inbox`)
+
+`POST /v1/inbox` (a signed, declared agent; bearer scope `ro` is enough) appends one sealed proposal (ciphertext only; the
+server cannot read or forge it). `GET /v1/inbox` and `DELETE /v1/inbox/:id` are for the signed-in human session (scope `rw`).
+Quotas: `MAX_INBOX_PER_AGENT` (default 50), `MAX_INBOX_TOTAL` (500). See `packages/inbox`. Note: a revoked agent can still
+post here until `AGENT_KEYS` is redeployed; the app ignores its proposals at ingest.
+
 ### Request-bound step-up (`bind`, `POST /v1/stepup/consume`)
 
 `POST /v1/stepup/challenge` also accepts `{action, bind}` where `bind` is 64 lowercase hex (the SHA-256 request digest of the

@@ -84,6 +84,8 @@ test('a second device with no trust anchor is flagged on first contact; agent gr
   assert.equal(b.app.agents().length, 1, 'the list is visible (read only) so the user can compare it');
   await assert.rejects(async () => b.app.connectAgent(await agentInput()), { code: 'FIRST_SYNC_UNVERIFIED' });
   assert.throws(() => b.app.agentKeys(), { code: 'FIRST_SYNC_UNVERIFIED' });
+  await assert.rejects(() => b.app.enableAgentInbox(), { code: 'FIRST_SYNC_UNVERIFIED' });
+  await assert.rejects(() => b.app.processInbox(), { code: 'FIRST_SYNC_UNVERIFIED' });
   // revoking only tightens access, so it is allowed even while unverified
   await b.app.revokeAgent(a.agent.agentId);
   assert.equal(b.app.agents()[0].status, 'revoked');
