@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Service worker runtime. The build prepends sw-core.js and defines __BUILD_HASH__ / __PRECACHE__.
 /* global self, caches, fetch, __BUILD_HASH__, __PRECACHE__ */
 const CACHE = cacheNameFor(__BUILD_HASH__);

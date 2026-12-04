@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Service worker registration + update-available prompt. Plain DOM, textContent only, no inline script.
 // Not verified in a real browser; logic is tested with mocks.
 

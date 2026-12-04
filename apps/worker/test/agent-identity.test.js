@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { signRequest, createMemoryReplayCache } from '../../../packages/agent-identity/src/index.js';

@@ -3,7 +3,7 @@
 Ciphertext-only storage backend (Cloudflare module Worker). It never sees keys or plaintext
 and never parses or renders stored content. Zero dependencies, Node 22 for tests.
 
-License: TBD (see LICENSING.md). `package.json` is `UNLICENSED` until decided.
+License: Apache-2.0 (see LICENSING.md).
 
 ## Run tests
 `npm test` (runs `node --test "test/*.test.js"`; Node 22 does not accept a bare directory argument).

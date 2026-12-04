@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Receipt -> expense. A parsed total is only ever a PROPOSAL. Saving requires the user to type/confirm an explicit
 // total; there is no code path from parse result to a saveable object that skips confirmation.
 import { analyzeTotal, assertReceipt } from '../../../packages/receipts/src/index.js';

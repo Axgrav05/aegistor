@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Onboarding + unlock. Pure logic; WebAuthn (`credentials`) and randomness are injected.
 import { generateDek, importKek, wrapDek, openSession, b64uEncode, b64uDecode } from '../../../packages/crypto-core/src/index.js';
 import { generateRecoveryKey, kekFromRecoveryKey, parseRecoveryKey, encodeRecoveryKey, kekFromPassphrase } from '../../../packages/recovery/src/index.js';

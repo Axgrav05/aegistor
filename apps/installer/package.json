@@ -7,5 +7,5 @@
   "bin": { "aegistor-install": "bin/aegistor-install.js" },
   "scripts": { "test": "node --test \"test/*.test.js\"" },
   "engines": { "node": ">=22" },
-  "license": "UNLICENSED"
+  "license": "Apache-2.0"
 }

@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // SYNTHETIC WebAuthn authenticator for tests: a real P-256 keypair that builds authenticatorData / clientDataJSON itself.
 // This is NOT a real authenticator or browser; it only proves the verifier against the spec's byte formats.
 import { createHash, generateKeyPairSync, sign, randomBytes } from 'node:crypto';

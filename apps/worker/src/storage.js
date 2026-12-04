@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 /**
  * Storage interface (values are opaque ciphertext or JSON text; never interpreted).

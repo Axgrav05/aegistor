@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // All assertions here are SYNTHETIC (see webauthn-fixture.js). Real authenticators/browsers are NOT exercised.
 import test from 'node:test';
 import assert from 'node:assert/strict';

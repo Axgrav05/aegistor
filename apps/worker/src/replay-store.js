@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 /**
  * Replay store interface: `claim(key, ttlSeconds) => Promise<boolean>`.

@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 /**
  * AGENT_KEYS: JSON allowlist (string or object): { "<signatureAgent origin>": [ {keyid, publicKey, expires} ] }.

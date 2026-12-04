@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 import { byteSize } from './storage.js';
 import { REPLAY_SCHEMA } from './replay-store.js';
 

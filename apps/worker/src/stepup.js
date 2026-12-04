@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // Human-only step-up (locked decision 1). A fresh WebAuthn assertion (userVerification) made with an ENROLLED public key
 // is exchanged for a 5 minute `stepup` token bound to one action class, the bearer's device and (at most) the bearer's scope.
 //

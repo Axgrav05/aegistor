@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 /**
  * Pluggable auth: `verifyToken(request, env, deps) => Promise<{device, scope}|null>`.

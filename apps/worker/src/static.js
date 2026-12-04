@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // Same-origin static serving for the web app via Workers static assets (env.ASSETS). /v1/* never reaches here.
 
 /** Same semantics as apps/web/src/config.js buildCsp(null): connect-src 'self' only (same origin, no worker placeholder). */

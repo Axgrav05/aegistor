@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 import { HttpError, json, errorResponse, withHeaders, readBodyLimited, checkOrigin, corsHeaders } from './http.js';
 import { isEnvelope, isDeviceRecord, FILE_ID_RE, DEVICE_ID_RE } from './validate.js';
 import { verifyToken as defaultVerify, verifyStepupToken } from './auth.js';

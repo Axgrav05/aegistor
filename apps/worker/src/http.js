@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 /** Error carrying an HTTP status and a fixed, non-leaky message. */
 export class HttpError extends Error {

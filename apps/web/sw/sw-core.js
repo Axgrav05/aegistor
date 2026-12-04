@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Pure service-worker decision logic (no SW globals). The build concatenates this file (with `export `
 // stripped) into dist/sw.js, so use only `export const|function` declarations and no imports.
 

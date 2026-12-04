@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Application controller: vault lifecycle, auto-lock, expenses, receipts. All browser APIs are injected.
 import { startOnboarding, unlockVault, availableMethods } from './vault.js';
 import { createAutoLock } from './autolock.js';

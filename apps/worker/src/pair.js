@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // One-time pairing codes: an admin mints a code, a new device redeems it once for a short-lived bearer token.
 // Pairing grants API access only. It carries NO key material: the new device still needs the recovery key,
 // passphrase or passkey to decrypt anything.

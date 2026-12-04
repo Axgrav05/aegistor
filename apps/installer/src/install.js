@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // Aegistor installer core. Every side effect (commands, files, prompts, clock, randomness, output)
 // is injected through `deps`, so tests never touch Cloudflare, the network or the real disk.
 import { signToken as defaultSignToken } from '../../worker/src/auth.js';

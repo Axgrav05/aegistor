@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Pure config helpers (no DOM). Shared by main.js and scripts/serve.js.
 
 export const DEFAULT_AUTO_LOCK_MS = 5 * 60 * 1000;

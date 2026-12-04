@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Pure expense state operations. The whole state is one JSON blob that gets encrypted as a unit.
 // Amounts are integer cents. All functions return new state objects.
 import { mergeAgents, decodeAgents } from './agents.js';

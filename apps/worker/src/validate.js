@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 export const FILE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;

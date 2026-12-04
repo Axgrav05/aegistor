@@ -10,5 +10,5 @@
     "build": "node scripts/build.js"
   },
   "engines": { "node": ">=22" },
-  "license": "UNLICENSED"
+  "license": "Apache-2.0"
 }

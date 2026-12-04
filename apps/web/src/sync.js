@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Encrypted state store on top of @aegistor/sync-client. Plaintext exists only inside this object while unlocked.
 import { SyncClient, SyncError, Conflict, Unauthorized, Network, TooLarge, PreconditionRequired, InvalidResponse, TrustVersionConflict, codeOf } from '../../../packages/sync-client/src/index.js';
 import { createEnvelopeOpener, FORMAT_VERSION } from '../../../packages/crypto-core/src/index.js';

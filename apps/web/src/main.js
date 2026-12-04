@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Plain-DOM glue. NOT covered by automated tests and NOT verified in a real browser. All rendering uses
 // textContent / value (never innerHTML). Logic lives in the tested modules.
 import { createApp, describeUnlockError } from './app.js';

@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 import { createHandler, stepupActionForPath } from '../src/index.js';
 import { createMemoryStorage } from '../src/storage.js';
 import { signToken } from '../src/auth.js';

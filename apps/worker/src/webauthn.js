@@ -1,4 +1,4 @@
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 
 /**
  * SUPERSEDED: the real server-side WebAuthn assertion verification lives in stepup.js (POST /v1/stepup/verify)

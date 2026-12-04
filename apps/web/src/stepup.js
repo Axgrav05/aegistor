@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Human step-up with a passkey (locked decision 1). Pure logic; fetch and navigator.credentials are injected.
 // Flow: ask the worker for a single-use challenge for ONE action, run a WebAuthn assertion with userVerification
 // 'required', send it back, receive a 5 minute step-up token. The token lives in memory only (never storage, URL or logs).

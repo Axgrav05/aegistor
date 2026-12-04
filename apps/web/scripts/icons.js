@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Placeholder icon generation, dependency-free (node:zlib only). Not final branding.
 import { deflateSync } from 'node:zlib';
 

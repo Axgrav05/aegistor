@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // One-time pairing links. Pure logic; fetch, location and history are injected.
 // A link is https://HOST/#pair=CODE. The fragment never reaches the server, logs or Referer.
 // Pairing grants API access only. It carries NO key material: the device still needs the recovery key,

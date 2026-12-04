@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// License: TBD (see LICENSING.md)
+// SPDX-License-Identifier: Apache-2.0
 // Real side effects live here only. Logic and tests are in ../src/install.js.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Tiny local dev server: node `http` only, bound to 127.0.0.1, GET/HEAD only, strict path allowlist.
 // Serves the repo root so the app's relative imports of ../../../packages/*/src work in the browser.
 // Usage: WORKER_ORIGIN=https://example.workers.dev PORT=8080 node scripts/serve.js

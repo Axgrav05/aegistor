@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Dependency-free build: crawls the import graph from src/main.js, copies the app plus the package files
 // it needs into dist/ (packages under dist/vendor/<pkg>/), rewrites relative specifiers so dist is
 // self-contained, stamps same-origin worker config, generates icons and a content-hashed service worker.

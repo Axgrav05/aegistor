@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 // Idle auto-lock. Timer functions are injected so tests need no real time.
 
 /**
