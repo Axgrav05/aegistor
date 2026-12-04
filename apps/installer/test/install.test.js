@@ -555,3 +555,28 @@ test('no hint when output matches nothing; no duplicate login hint in preflight'
   await h2.go(['--run', '--yes', '--name', 'a']);
   assert.ok(!h2.err.join('\n').includes('Hint:'));
 });
+
+// Both printed admin-token paths work end to end against the REAL worker handler: scope admin, role user, 23 h, and they can
+// enroll a step-up credential (synthetic authenticator; no real WebAuthn device involved).
+import { createAuthenticator } from '../../worker/test/webauthn-fixture.js';
+for (const [label, args, pick] of [
+  ['--print-token', ['--run', '--yes', '--name', 'myvault', '--print-token'], (h) => h.secretOut[0]],
+  ['default (pairing link + admin token)', ['--run', '--yes', '--name', 'myvault'], (h) => h.secretOut[1]],
+]) {
+  test(`installer admin token (${label}) is a human device token that can enroll step-up against the real worker`, async () => {
+    const h = harness({ fetchMode: label.startsWith('default') ? 'ok' : null });
+    assert.equal(await h.go(args), 0);
+    const token = pick(h);
+    const env = { TOKEN_SECRETS: secretCall(h).input };
+    const claims = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString());
+    assert.deepEqual([claims.scope, claims.role, claims.exp - 1_800_000_000], ['admin', 'user', 23 * 3600]);
+    const p = await verifyToken(new Request('https://x/v1/devices', { headers: { authorization: `Bearer ${token}` } }), env, { storage: h.storage ?? createMemoryStorage(), now: () => 1_800_000_000_000 + 60_000 });
+    assert.deepEqual(p && [p.scope, p.role], ['admin', 'user']);
+    const handle = createHandler({ storage: () => createMemoryStorage(), now: () => 1_800_000_000_000 + 60_000 });
+    const a = createAuthenticator({ origin: 'https://myvault.acme.workers.dev', rpId: 'myvault.acme.workers.dev' });
+    const r = await handle(new Request('https://myvault.acme.workers.dev/v1/stepup/credential', {
+      method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ credentialId: a.credentialId, publicKey: a.publicKey }),
+    }), env);
+    assert.equal(r.status, 201);
+  });
+}

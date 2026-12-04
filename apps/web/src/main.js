@@ -4,6 +4,7 @@
 import { createApp, describeUnlockError } from './app.js';
 import { readWorkerOrigin } from './config.js';
 import { parsePairFragment, stripFragment, PAIR_MESSAGES, messageFor, formatCountdown } from './pairing.js';
+import { STEPUP_MESSAGES, stepUpMessage, stepUpLeft } from './stepup.js';
 import { registerServiceWorker, showUpdatePrompt } from './sw-register.js';
 
 // Pairing fragment: read it and strip it from the address bar/history IMMEDIATELY (before any await or render).
@@ -126,6 +127,29 @@ function addDeviceView() {
   return el('fieldset', {}, el('legend', { textContent: 'Add a device' }), labeled('Access', scope), labeled('Link valid for', ttl), make, out);
 }
 
+/** Step-up: confirm sensitive actions with a passkey (human only). Tokens live in memory; nothing here is persisted but ids. */
+function stepUpView() {
+  const out = el('p', { id: 'stepup-status', textContent: app.stepUpEnabled ? STEPUP_MESSAGES.idle : STEPUP_MESSAGES.NOT_ENROLLED });
+  out.setAttribute('role', 'status');
+  out.setAttribute('aria-live', 'polite');
+  const action = el('select', { id: 'stepup-action' }, ...[['delete', 'Delete data'], ['export', 'Export data'], ['key_change', 'Change keys or passkeys'], ['agent_permission', 'Change agent permissions']].map(([v, t]) => el('option', { value: v, textContent: t })));
+  const confirm = el('button', { id: 'stepup-confirm', textContent: 'Confirm with passkey', disabled: !app.stepUpEnabled, onclick: async () => {
+    confirm.disabled = true; confirm.setAttribute('aria-busy', 'true');
+    out.textContent = STEPUP_MESSAGES.confirming;
+    try {
+      const r = await app.stepUp(action.value, { fresh: true });
+      out.textContent = `${STEPUP_MESSAGES.confirmed} (${Math.floor(stepUpLeft(r.expires, Date.now()) / 60)} min left)`;
+    } catch (e) { out.textContent = stepUpMessage(e); } finally { confirm.disabled = false; confirm.removeAttribute('aria-busy'); }
+  } });
+  const enable = el('button', { id: 'stepup-enable', textContent: 'Enable step-up passkey', onclick: async () => {
+    enable.disabled = true;
+    out.textContent = STEPUP_MESSAGES.confirming;
+    try { await app.enableStepUp(); out.textContent = STEPUP_MESSAGES.enabled; confirm.disabled = false; enable.hidden = true; } catch (e) { out.textContent = stepUpMessage(e); enable.disabled = false; }
+  } });
+  enable.hidden = app.stepUpEnabled;
+  return el('fieldset', {}, el('legend', { textContent: 'Sensitive actions' }), labeled('Action', action), confirm, enable, out);
+}
+
 function mainView(note) {
   const list = el('ul');
   for (const e of app.list()) list.append(el('li', { textContent: `${e.date} ${e.description} ${fmt(e.amountCents)}${e.receipt ? ' (receipt)' : ''}` }));
@@ -162,7 +186,7 @@ function mainView(note) {
   show(el('h1', { textContent: 'Expenses' }), el('p', { textContent: `Total ${fmt(app.total())}` }), list,
     el('fieldset', {}, el('legend', { textContent: 'Add' }), date, desc, amt, add),
     el('fieldset', {}, el('legend', { textContent: 'Receipt' }), rtext, parse, rbox),
-    ...(app.usingWorker ? [add_device] : []),
+    ...(app.usingWorker ? [add_device, stepUpView()] : []),
     out, el('button', { textContent: 'Sync', onclick: async () => { try { await app.sync(); render('Synced.'); } catch (e) { out.replaceChildren(err(e)); } } }),
     el('button', { textContent: 'Lock', onclick: () => app.lock() }),
     ...(app.usingWorker ? [forgetButton()] : []));

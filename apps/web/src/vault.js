@@ -82,7 +82,7 @@ export async function startOnboarding({ userId, deviceId, save, passphrase, pass
         record.passkeys.state = addEnrollment(record.passkeys.state, makeEnrollment({
           credentialId: r.credentialId, label: passkey.label, prfSalt, transports: r.transports, wrappedDekRef: ref, createdAt: now(),
         }));
-        passkeyResult = { enrolled: true, credentialId: toB64u(r.credentialId) };
+        passkeyResult = { enrolled: true, credentialId: toB64u(r.credentialId), ...(r.publicKey ? { stepupPublicKey: toB64u(r.publicKey) } : {}) };
       }
     } catch (e) {
       passkeyResult = { enrolled: false, reason: 'enroll_failed', code: e?.code ?? e?.name ?? 'ERROR' };

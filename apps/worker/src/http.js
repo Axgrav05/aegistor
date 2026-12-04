@@ -90,7 +90,7 @@ export function corsHeaders(origin, methods) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': methods.join(', '),
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match, X-Stepup-Token',
     'Access-Control-Expose-Headers': 'ETag',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',

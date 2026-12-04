@@ -137,21 +137,29 @@ export function prfFromAssertion(getResult) {
  * Enroll: create a credential and obtain PRF output (re-evaluating via get if needed).
  * @param {{credentials: {create: Function, get: Function}, rpId: string, rpName: string, userId: Uint8Array, userName: string,
  *   challenge: Uint8Array, getChallenge: Uint8Array, prfSalt: Uint8Array}} a
- * @returns {Promise<{supported: boolean, credentialId: Uint8Array, transports: string[], prfFirst?: Uint8Array}>}
+ * @returns {Promise<{supported: boolean, credentialId: Uint8Array, transports: string[], prfFirst?: Uint8Array, publicKey?: Uint8Array}>}
+ *   publicKey (SPKI DER, only when the credential is ES256 and the browser exposes getPublicKey) is for registering the credential
+ *   with the worker's step-up verifier. It is a PUBLIC key, not secret.
  */
 export async function enrollPasskey({ credentials, rpId, rpName, userId, userName, challenge, getChallenge, prfSalt }) {
   const created = await credentials.create(buildCreateOptions({ rpId, rpName, userId, userName, challenge, prfSalt }));
   if (!created?.rawId) throw new PasskeyError('ENROLL_FAILED', 'enrollment failed');
   const credentialId = toBytes(created.rawId, 'rawId', MAX_CRED_ID_BYTES);
   const transports = typeof created.response?.getTransports === 'function' ? [...created.response.getTransports()] : [];
+  let publicKey;
+  try {
+    const pk = created.response?.getPublicKey?.();
+    if (pk != null && created.response?.getPublicKeyAlgorithm?.() === -7) publicKey = toBytes(pk, 'publicKey', 256);
+  } catch { publicKey = undefined; }
+  const extra = publicKey ? { publicKey } : {};
   const d = detectPrfSupport(created);
-  if (!d.supported) return { supported: false, credentialId, transports };
-  if (d.evaluatedAtCreate) return { supported: true, credentialId, transports, prfFirst: d.prfFirst };
+  if (!d.supported) return { supported: false, credentialId, transports, ...extra };
+  if (d.evaluatedAtCreate) return { supported: true, credentialId, transports, prfFirst: d.prfFirst, ...extra };
   const asserted = await credentials.get(buildGetOptions({ rpId, credentialIds: [{ id: credentialId, transports }], challenge: getChallenge, prfSalt }));
   let prfFirst;
   try { prfFirst = prfFromAssertion(asserted); } catch (e) { if (e?.code !== 'PRF_INVALID') throw e; }
-  if (!prfFirst) return { supported: false, credentialId, transports };
-  return { supported: true, credentialId, transports, prfFirst };
+  if (!prfFirst) return { supported: false, credentialId, transports, ...extra };
+  return { supported: true, credentialId, transports, prfFirst, ...extra };
 }
 
 /**

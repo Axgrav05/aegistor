@@ -33,3 +33,20 @@ test("lookups fail closed to null and ignore prototype keys", () => {
   assert.equal(isOperation("READ"), false);
   assert.equal(isOperation(undefined), false);
 });
+
+import { STEPUP_ACTIONS, ROUTE_STEPUP, TOOL_STEPUP, stepupForRoute, stepupForTool, isStepupAction } from "../src/index.js";
+
+test("step-up declarations: closed actions, every route/tool mapped, delete and export classes required", () => {
+  assert.ok(Object.isFrozen(STEPUP_ACTIONS) && Object.isFrozen(ROUTE_STEPUP) && Object.isFrozen(TOOL_STEPUP));
+  for (const v of [...Object.values(ROUTE_STEPUP), ...Object.values(TOOL_STEPUP)]) assert.ok(v === null || isStepupAction(v), String(v));
+  assert.deepEqual(Object.keys(ROUTE_STEPUP).sort(), Object.keys(ROUTE_OPERATION).sort(), "route step-up and operation tables list the same routes");
+  assert.deepEqual(Object.keys(TOOL_STEPUP).sort(), Object.keys(TOOL_OPERATION).sort());
+  for (const [k, op] of Object.entries(ROUTE_OPERATION)) if (op === "delete") assert.ok(ROUTE_STEPUP[k], k);
+  for (const [k, op] of Object.entries(TOOL_OPERATION)) if (op === "delete" || op === "export") assert.ok(TOOL_STEPUP[k], k);
+  assert.equal(stepupForRoute("DELETE", "/v1/files/:id"), "delete");
+  assert.equal(stepupForRoute("GET", "/v1/state"), null);
+  assert.equal(stepupForRoute("GET", "/v1/unknown"), undefined, "undeclared is distinguishable from not-required");
+  assert.equal(stepupForRoute("GET", "__proto__"), undefined);
+  assert.equal(stepupForTool("export_all"), "export");
+  assert.equal(stepupForTool("constructor"), undefined);
+});

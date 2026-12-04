@@ -85,7 +85,7 @@ paths with `..`, `\`, NUL or bad encodings are 404 and never reach assets. Teste
 
 ## Known gaps
 No receipts R2 adapter (KV 25 MiB value limit applies), no per-user multi-tenancy (one state per deployment),
-no history restore endpoint, no WebAuthn, no padding of blobs. See `wrangler.toml.example`.
+no history restore endpoint, no padding of blobs. (Step-up WebAuthn verification exists; see below. WebAuthn is NOT used to log in or to unlock data.) See `wrangler.toml.example`.
 
 ## Declared agents (signed requests)
 - Requests with Signature headers must verify (401 otherwise) and still need a bearer token for scope.
@@ -95,3 +95,37 @@ no history restore endpoint, no WebAuthn, no padding of blobs. See `wrangler.tom
 - Replay cache: `opts.replayCache`, else D1-backed (`src/replay-store.js`, atomic `claim(key, ttlSeconds)`) when `AEGISTOR_D1` is bound, else per-isolate memory. Re-apply `D1_SCHEMA` to create the `replay` table.
 - Token claim `role: "user"` marks the human's device token; the default `isUser` classifies only unsigned requests with such a token as `user`. Absent or other role = agent.
 - Config details: `wrangler.toml.example`. Tested D1 behaviour is against the SQLite-backed fake only.
+
+## Human-only step-up (locked decision 1)
+Sensitive actions need a 5 minute `stepup` token minted from a fresh WebAuthn assertion (UP and UV flags required), verified here
+against an enrolled public key. Agents can never obtain it. Code: `src/stepup.js`; declarations: `ROUTE_STEPUP` in
+`packages/anomaly-engine/src/operations.js`.
+- `POST /v1/stepup/credential` (admin, human) `{credentialId, publicKey}` base64url; publicKey is SPKI DER, ES256 P-256 only (91 bytes, must round-trip
+  canonically). Stored as `stepup/cred/<sha256 of id>` with signCount and created. Max 10. `GET /v1/stepup/credential` lists ids;
+  `DELETE /v1/stepup/credential/:id`. The FIRST enrollment needs no step-up (trust on first use); later enrollment/removal needs `key_change`.
+- `POST /v1/stepup/challenge` (human, any scope) `{action}` -> 32 random bytes, 2 min, bound to the bearer's device and the action, stored hash-only
+  (`stepup/chal/<sha256>`), claimed exactly once (replay claim AND revision-conditional delete; use D1, KV is not atomic).
+- `POST /v1/stepup/verify` (human) `{credentialId, clientDataJSON, authenticatorData, signature}`: checks `webauthn.get`, challenge, origin, rpIdHash,
+  UP+UV, no AT flag, no cross-origin, ES256 signature over `authData || SHA-256(clientData)` (DER converted for WebCrypto), signCount strictly increasing when
+  either side is nonzero (CAS write). A failure burns the challenge. Every failure is one generic 401 `stepup_failed`; the audit event gets a
+  non-secret `reason` code only. Success returns `{token, action, scope, expires}`: `role:"user"`, `stepup:true`, `act`, scope = the bearer's, exp now+300.
+- Expected origin and RP ID: the worker's own (`PUBLIC_URL` or request origin; RP ID = its host). If the web app is on another origin set
+  `STEPUP_ORIGIN` (exact origin) and optionally `STEPUP_RP_ID` (the origin host or a parent domain). Misconfiguration returns 500, never open.
+- Enforcement: a route declared sensitive requires (a) an unsigned request, (b) bearer `role:"user"`, (c) `X-Stepup-Token` whose `act` equals the route's
+  action, `sub` equals the bearer's device, scope is not above the bearer's, unexpired. Else 403 `stepup_required` with `{stepup:{action,hint}}`.
+  Step-up management routes answer 403 `human_required` to anything that is not a human session; `opts.isUser` cannot widen this.
+  A step-up token is rejected as a bearer (401). Routes: DELETE files (`delete`), PUT/DELETE devices (`key_change`), credential add/remove after the first
+  (`key_change`). There is no export route (export is client side; MCP `export_all` and `delete_expense` are declared in `TOOL_STEPUP`) and no agent
+  permission route yet (`agent_permission` is reserved: AGENT_KEYS is a static secret in v1). `POST /v1/pair` is declared not required (max rw, never admin).
+- A parity test fails if any route lacks a `ROUTE_STEPUP` entry, so new routes cannot ship undeclared; an undeclared route also fails closed at runtime.
+- Step-up tokens are reusable for the same action until they expire (5 min), not single use.
+- Tested only with SYNTHETIC assertions (a P-256 key pair built in the tests). Not tested with real authenticators or browsers. Existing admin tokens
+  that lack `role:"user"` can no longer reach delete/key routes: mint admin tokens with `role:"user"` for the human's device.
+
+### Step-up trust on first use and roles
+- The FIRST credential enrollment needs no step-up token but DOES need an admin-scope bearer with `role:"user"` on an unsigned request. Until a credential
+  exists, anyone holding such a token (the installer prints one, valid 23 h) can enroll their own key: enroll your passkey immediately after install. After the first
+  credential, enrollment and removal need a `key_change` step-up token. Losing the only passkey means operator-side recovery (clear `stepup/cred/*` in D1).
+- `role:"user"` is only ever issued to a human: the installer's tokens, and pairing redemptions whose code was created by a human session. `POST /v1/pair` with
+  `role:"user"` (the default) from an agent bearer or signed request is 403 `human_required`; agents may only create `role:"agent"` pairings. Paired `role:"user"`
+  devices are `rw` at most (never admin), may request step-up challenges, and cannot enroll credentials.

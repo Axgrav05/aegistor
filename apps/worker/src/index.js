@@ -1,7 +1,7 @@
 // License: TBD (see LICENSING.md)
 import { HttpError, json, errorResponse, withHeaders, readBodyLimited, checkOrigin, corsHeaders } from './http.js';
 import { isEnvelope, isDeviceRecord, FILE_ID_RE, DEVICE_ID_RE } from './validate.js';
-import { verifyToken as defaultVerify } from './auth.js';
+import { verifyToken as defaultVerify, verifyStepupToken } from './auth.js';
 import { createKvStorage } from './kv-adapter.js';
 import { createD1Storage } from './d1-adapter.js';
 import { deviceOps } from './storage.js';
@@ -11,7 +11,8 @@ import { createEnvKeyResolver } from './keys.js';
 import { createMemoryReplayStore, defaultReplayStore, replayCacheFromStore } from './replay-store.js';
 import { isApiPath, hasAssets, serveStatic } from './static.js';
 import { createPairing, redeemPairing } from './pair.js';
-import { opForRoute } from '../../../packages/anomaly-engine/src/operations.js';
+import { opForRoute, stepupForRoute } from '../../../packages/anomaly-engine/src/operations.js';
+import { enrollCredential, listCredentials, deleteCredential, issueChallenge, verifyAssertion, noCredentials, expectedRp } from './stepup.js';
 
 /**
  * @typedef {Object} Options
@@ -44,7 +45,19 @@ const ROUTES = [
   [/^\/v1\/devices\/([^/]*)$/, '/v1/devices/:id', { PUT: 'admin', DELETE: 'admin' }],
   [/^\/v1\/pair$/, '/v1/pair', { POST: 'admin' }],
   [/^\/v1\/pair\/redeem$/, '/v1/pair/redeem', { POST: 'public' }],
+  [/^\/v1\/stepup\/credential$/, '/v1/stepup/credential', { POST: 'admin', GET: 'admin' }],
+  [/^\/v1\/stepup\/credential\/([^/]*)$/, '/v1/stepup/credential/:id', { DELETE: 'admin' }],
+  [/^\/v1\/stepup\/challenge$/, '/v1/stepup/challenge', { POST: 'ro' }],
+  [/^\/v1\/stepup\/verify$/, '/v1/stepup/verify', { POST: 'ro' }],
 ];
+/** Step-up management routes: only a human session (unsigned request, bearer role "user") may reach them. Not delegable to opts.isUser. */
+const HUMAN_ONLY_TEMPLATES = new Set(['/v1/stepup/credential', '/v1/stepup/credential/:id', '/v1/stepup/challenge', '/v1/stepup/verify']);
+const STEPUP_HEADER = 'x-stepup-token';
+/** Step-up action required for a request path (test/diagnostic helper). undefined = path matches no route. */
+export function stepupActionForPath(method, pathname) {
+  const m = ROUTES.find(([re]) => re.test(pathname));
+  return m ? stepupForRoute(method.toUpperCase(), m[1]) : undefined;
+}
 /** Routes that authenticate by an in-body one-time secret instead of a bearer token (still CORS/rate-limit checked). */
 const PUBLIC_TEMPLATES = new Set(['/v1/pair/redeem']);
 export const ROUTE_TEMPLATES = ROUTES.flatMap(([, tpl, m]) => Object.keys(m).map((method) => ({ method, route: tpl })));
@@ -119,6 +132,7 @@ export function createHandler(opts = {}) {
     let actorId = null;
     let agent = null;
     let extraHeaders = {};
+    let auditNote = {};
     let res;
     try {
       const matched = ROUTES.map(([re, tpl, m]) => [re.exec(url.pathname), tpl, m]).find(([x]) => x);
@@ -195,9 +209,36 @@ export function createHandler(opts = {}) {
       }
       if (RANK[principal.scope] < RANK[methods[method]]) throw new HttpError(403, 'forbidden', 'Insufficient scope');
 
-      const ctx = { request, env, storage, now, principal, id: mm[1], addBytes: (n) => { bytes += n; } };
-      res = await dispatch(tpl, method, ctx);
+      // Human-only step-up. Every route MUST be declared in ROUTE_STEPUP; an undeclared route fails closed.
+      const need = stepupForRoute(method, tpl);
+      if (need === undefined) throw new Error('route has no step-up declaration');
+      const human = principal.role === 'user' && !hasSignatureHeaders(request.headers) && actorKind !== 'declared';
+      if (HUMAN_ONLY_TEMPLATES.has(tpl) && !human) {
+        auditNote = { reason: 'human_required' };
+        throw new HttpError(403, 'human_required', 'A signed-in human session is required');
+      }
+      // Bootstrap: the very first step-up credential can be enrolled without a step-up token (nothing to prove with yet).
+      const bootstrap = tpl === '/v1/stepup/credential' && method === 'POST' && await noCredentials(storage);
+      if (need !== null && !bootstrap) {
+        const hint = { stepup: { action: need, hint: 'Confirm with your passkey, then retry with the X-Stepup-Token header' } };
+        auditNote = { stepupAction: need };
+        if (!human) {
+          auditNote = { stepupAction: need, reason: 'human_required' };
+          throw new HttpError(403, 'stepup_required', 'Human passkey confirmation required', hint);
+        }
+        let okStep = false;
+        try { okStep = await verifyStepupToken(request.headers.get(STEPUP_HEADER), env, { now, principal, action: need }); } catch { okStep = false; }
+        if (!okStep) {
+          auditNote = { stepupAction: need, reason: 'stepup_missing_or_invalid' };
+          throw new HttpError(403, 'stepup_required', 'Human passkey confirmation required', hint);
+        }
+      }
+
+      const ctx = { request, env, storage, now, principal, id: mm[1], selfOrigin, human, addBytes: (n) => { bytes += n; }, audit: (n) => { auditNote = { ...auditNote, ...n }; } };
+      if (HUMAN_ONLY_TEMPLATES.has(tpl)) ctx.rpId = expectedRp(env, selfOrigin).rpId;
+      res = await dispatch(tpl, method, ctx, replayFor(env));
     } catch (err) {
+      if (err && typeof err.auditReason === 'string') auditNote = { ...auditNote, reason: err.auditReason };
       res = errorResponse(err);
     }
     return finish();
@@ -209,7 +250,7 @@ export function createHandler(opts = {}) {
           // Metadata only: never bodies, ids, or tokens. Route is the template.
           opts.audit({
             ts: now(), device, route, method, status: out.status, bytes,
-            actorKind, op: opForRoute(method, route), agent: agent ? { signatureAgent: agent.signatureAgent, keyid: agent.keyid } : null,
+            actorKind, op: opForRoute(method, route), ...auditNote, agent: agent ? { signatureAgent: agent.signatureAgent, keyid: agent.keyid } : null,
           });
         } catch { /* audit must never break a request */ }
       }
@@ -230,7 +271,7 @@ export function createHandler(opts = {}) {
   };
 }
 
-async function dispatch(tpl, method, c) {
+async function dispatch(tpl, method, c, replay) {
   switch (`${method} ${tpl}`) {
     case 'GET /v1/state': return getState(c);
     case 'PUT /v1/state': return putState(c);
@@ -242,6 +283,11 @@ async function dispatch(tpl, method, c) {
     case 'PUT /v1/devices/:id': return putDevice(c);
     case 'DELETE /v1/devices/:id': return delDevice(c);
     case 'POST /v1/pair': return createPairing(c);
+    case 'POST /v1/stepup/credential': return enrollCredential(c);
+    case 'GET /v1/stepup/credential': return listCredentials(c);
+    case 'DELETE /v1/stepup/credential/:id': return deleteCredential(c);
+    case 'POST /v1/stepup/challenge': return issueChallenge(c);
+    case 'POST /v1/stepup/verify': return verifyAssertion(c, replay);
     default: throw new HttpError(404, 'not_found', 'Not found');
   }
 }

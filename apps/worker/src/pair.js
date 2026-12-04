@@ -54,6 +54,9 @@ export async function createPairing(c) {
   const ttl = b.ttlSeconds ?? PAIR_DEFAULT_TTL_S;
   if (scope !== 'ro' && scope !== 'rw') throw bad(); // admin can never be minted through pairing
   if (role !== 'user' && role !== 'agent') throw bad();
+  // A role "user" token is what unlocks step-up. Only a human session (unsigned request, bearer role "user") may mint one;
+  // an agent holding an admin token can still create role "agent" pairings but can never launder itself into role "user".
+  if (role === 'user' && !c.human) throw Object.assign(new HttpError(403, 'human_required', 'A signed-in human session is required'), { auditReason: 'human_required' });
   if (!Number.isInteger(ttl) || ttl < PAIR_MIN_TTL_S || ttl > PAIR_MAX_TTL_S) throw bad();
 
   const nowS = Math.floor(c.now() / 1000);

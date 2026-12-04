@@ -1,10 +1,8 @@
 // License: TBD (see LICENSING.md)
 
 /**
- * FUTURE WORK, NOT IMPLEMENTED: server-side WebAuthn (passkey) verification.
- * Intended flow: a verified assertion would authorize minting a short-lived token
- * (see auth.js) instead of out-of-band minting. Until implemented this always
- * fails closed so nothing can accidentally depend on it.
+ * SUPERSEDED: the real server-side WebAuthn assertion verification lives in stepup.js (POST /v1/stepup/verify)
+ * and only mints short-lived step-up tokens. This stub is unused and always fails closed.
  *
  * @param {{credentialId: string, clientDataJSON: string, authenticatorData: string, signature: string}} _assertion
  * @param {Record<string,any>} _env

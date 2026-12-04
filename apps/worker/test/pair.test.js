@@ -7,7 +7,7 @@ import { createFakeD1 } from './helpers-d1.js';
 import { verifyToken } from '../src/auth.js';
 import { hashCode } from '../src/pair.js';
 
-const mint = async (s, body, tok) => s.call('POST', '/v1/pair', { body, tok });
+const mint = async (s, body, tok) => s.call('POST', '/v1/pair', { body, tok: tok === undefined ? await s.token('device-aaaa1', 'admin', 600, 'user') : tok });
 const redeem = (s, code, extra = {}) => s.call('POST', '/v1/pair/redeem', { body: { code }, tok: null, ...extra });
 const verify = async (s, token) => verifyToken(new Request(BASE + '/v1/state', { headers: { authorization: `Bearer ${token}` } }), s.env, { storage: s.storage, now: () => s.clock.t });
 
@@ -170,7 +170,7 @@ test('pair: redeem is rate-limit aware, honours CORS, ignores bearer/signature h
 
 test('pair: tokens use the configured kid/aud/iss and respect the lifetime cap; misconfig is a generic 500', async () => {
   const s = setup({}, { TOKEN_SECRETS: JSON.stringify({ old: 'o'.repeat(40), new: 'n'.repeat(40) }), TOKEN_SECRET: undefined, MAX_TOKEN_LIFETIME_SECONDS: '3600', TOKEN_AUD: 'a1', TOKEN_ISS: 'i1' });
-  const { code } = await (await mint(s, undefined, await (await import('../src/auth.js')).signToken({ sub: 'device-aaaa1', scope: 'admin', exp: Math.floor(s.clock.t / 1000) + 600, kid: 'old', aud: 'a1', iss: 'i1' }, 'o'.repeat(40)))).json();
+  const { code } = await (await mint(s, undefined, await (await import('../src/auth.js')).signToken({ sub: 'device-aaaa1', scope: 'admin', role: 'user', exp: Math.floor(s.clock.t / 1000) + 600, kid: 'old', aud: 'a1', iss: 'i1' }, 'o'.repeat(40)))).json();
   const t = await (await redeem(s, code)).json();
   assert.equal(t.expires, Math.floor(s.clock.t / 1000) + 3600);
   const claims = JSON.parse(Buffer.from(t.token.split('.')[0], 'base64url').toString());

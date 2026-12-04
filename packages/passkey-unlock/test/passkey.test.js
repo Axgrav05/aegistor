@@ -257,3 +257,14 @@ test('REG degenerate PRF outputs rejected; oversized inputs rejected', async () 
   const r = await enrollPasskey({ credentials: zeroCreds, ...base() });
   assert.equal(r.supported, false);
 });
+
+test('enrollPasskey surfaces the ES256 public key (SPKI) only when the browser exposes it', async () => {
+  const spki = new Uint8Array(91).fill(3);
+  const wrap = (cr, alg) => ({ ...cr, async create(o) { const c = await cr.create(o); c.response = { ...(c.response || {}), getPublicKey: () => spki.buffer, getPublicKeyAlgorithm: () => alg }; return c; }, get: cr.get?.bind(cr) });
+  const withKey = await enrollPasskey({ credentials: wrap(mk('create'), -7), ...base() });
+  assert.deepEqual(Array.from(withKey.publicKey), Array.from(spki));
+  const wrongAlg = await enrollPasskey({ credentials: wrap(mk('create'), -257), ...base() });
+  assert.equal(wrongAlg.publicKey, undefined);
+  const none = await enrollPasskey({ credentials: mk('create'), ...base() });
+  assert.equal(none.publicKey, undefined);
+});

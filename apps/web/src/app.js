@@ -7,8 +7,11 @@ import { addExpense, editExpense, listExpenses, totalCents } from './expenses.js
 import { startReceipt, expenseFromConfirmed } from './receipt-flow.js';
 import { DEFAULT_AUTO_LOCK_MS, parseWorkerOrigin } from './config.js';
 import { redeemPairCode, createPairLink } from './pairing.js';
+import { requestStepUp, createStepUpCredential, registerStepUpCredential, parseStoredIds, StepUpError, STEPUP_IDS_KEY, STEPUP_HEADER } from './stepup.js';
 
 export const RECORD_KEY = 'aegistor.vault';
+
+export { StepUpError };
 
 export class AppError extends Error {
   /** @param {'LOCKED'|'ALREADY_SET_UP'|'NO_VAULT'|'TOKEN_MISSING'|'TOKEN_REJECTED'} code */
@@ -41,10 +44,12 @@ export function createApp(deps) {
 
   let record = null;
   let store = null;
+  let stepupIds = []; // enrolled step-up credential ids (public identifiers; persisted)
+  const stepupCache = new Map(); // action -> {token, expires}: memory ONLY, cleared on lock/forget/any rejection
   let token = null; // bearer token: memory ONLY (never storage/URL). Survives lock; cleared by forget(), any 401, or page unload
   const autolock = createAutoLock({
     timeoutMs: autoLockMs, setTimer, clearTimer,
-    onLock: (reason) => { const info = closeStore(); onLocked({ reason, ...info }); }, // key material goes; the API token stays
+    onLock: (reason) => { stepupCache.clear(); const info = closeStore(); onLocked({ reason, ...info }); }, // key material goes; the API token stays
   });
 
   function closeStore() {
@@ -73,6 +78,7 @@ export function createApp(deps) {
     async init() {
       const raw = await storage.getItem(RECORD_KEY);
       record = raw == null ? null : JSON.parse(raw);
+      stepupIds = parseStoredIds(await storage.getItem(STEPUP_IDS_KEY));
       return this.status;
     },
 
@@ -98,6 +104,53 @@ export function createApp(deps) {
       }
     },
 
+    /** True once a step-up passkey was enrolled from this device. */
+    get stepUpEnabled() { return stepupIds.length > 0; },
+
+    /**
+     * Human step-up: a fresh passkey assertion (userVerification required) -> a 5 minute token for ONE action
+     * ('delete' | 'export' | 'key_change' | 'agent_permission'). Memory only. Throws StepUpError.
+     * @returns {Promise<{token: string, action: string, expires: number}>}
+     */
+    async stepUp(action, { fresh = false } = {}) {
+      requireOpen();
+      const hit = stepupCache.get(action);
+      if (!fresh && hit && hit.expires - Math.floor(now() / 1000) > 30) return { token: hit.token, action, expires: hit.expires };
+      stepupCache.delete(action);
+      // Raw fetch: the worker answers EVERY failed verification with 401, which must not be mistaken for a dead bearer token.
+      const r = await requestStepUp({ fetchFn, workerOrigin, token, credentials, rpId, action, credentialIds: stepupIds });
+      stepupCache.set(action, r);
+      return r;
+    },
+
+    /**
+     * "Enable step-up passkey": creates a dedicated ES256 passkey and registers its PUBLIC key with the worker (admin token).
+     * The first credential needs no step-up; later ones do (pass {stepup} from this.stepUp('key_change')).
+     */
+    async enableStepUp({ stepupToken } = {}) {
+      requireOpen();
+      const c = await createStepUpCredential({ credentials, rpId });
+      try { await registerStepUpCredential({ fetchFn, workerOrigin, token, ...c, stepupToken }); } catch (e) { if (e?.code === 'TOKEN_REJECTED') token = null; throw e; }
+      stepupIds = [...new Set([...stepupIds, c.credentialId])];
+      await storage.setItem(STEPUP_IDS_KEY, JSON.stringify(stepupIds));
+      return { credentialId: c.credentialId };
+    },
+
+    /**
+     * Sends a request to a step-up protected worker route: bearer + X-Stepup-Token for `action`. Returns the Response.
+     * A 403 stepup_required drops the cached confirmation so the next call asks for the passkey again.
+     */
+    async sensitiveRequest(method, path, action, { body, headers = {} } = {}) {
+      if (typeof path !== 'string' || !path.startsWith('/v1/') || path.includes('..')) throw new RangeError('invalid path');
+      const su = await this.stepUp(action);
+      const init = { method, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { ...headers, authorization: `Bearer ${token}`, [STEPUP_HEADER]: su.token } };
+      if (body !== undefined) { init.body = typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body); if (!init.headers['content-type']) init.headers['content-type'] = 'application/json'; }
+      const res = await fetchFn(`${workerOrigin}${path}`, init);
+      if (res.status === 401) { token = null; stepupCache.clear(); }
+      if (res.status === 403) stepupCache.delete(action);
+      return res;
+    },
+
     setToken(t) { token = typeof t === 'string' && t ? t : null; },
 
     /** Onboarding step 1: see vault.startOnboarding. Step 2 is `finish.confirm(typedKey)`. */
@@ -117,6 +170,14 @@ export function createApp(deps) {
           record = rec;
           openStore(session);
           try { await store.load(); } catch (e) { closeStore(); autolock.stop(); { if (isUnauthorized(e)) token = null; throw isUnauthorized(e) ? new AppError('TOKEN_REJECTED', TOKEN_MESSAGE) : e; } }
+          // Register the new passkey's PUBLIC key for step-up (best effort; "Enable step-up passkey" is the fallback).
+          if (workerOrigin && token && ob.passkey?.stepupPublicKey) {
+            try {
+              await registerStepUpCredential({ fetchFn, workerOrigin, token, credentialId: ob.passkey.credentialId, publicKey: ob.passkey.stepupPublicKey });
+              stepupIds = [...new Set([...stepupIds, ob.passkey.credentialId])];
+              await storage.setItem(STEPUP_IDS_KEY, JSON.stringify(stepupIds));
+            } catch { /* not admin, already enrolled or offline: the explicit action remains available */ }
+          }
           return this.status;
         },
       };
@@ -137,7 +198,7 @@ export function createApp(deps) {
     },
 
     /** "Sign out / forget this device": locks (key material cleared) AND drops the API token. */
-    forget() { autolock.lock('forget'); token = null; },
+    forget() { autolock.lock('forget'); token = null; stepupCache.clear(); },
 
     /** Manual lock. Clears the session and plaintext state. The memory-only API token is kept (see forget()). */
     lock(reason = 'manual') { autolock.lock(reason); },

@@ -14,6 +14,13 @@ Status: skeleton. Logic modules are tested in Node with mocked browser APIs; the
   (never in storage or the URL; it SURVIVES lock so only the passphrase/passkey is re-entered; cleared by "Sign out / forget this device", by any 401, and on page reload/close) and continues to the normal unlock/onboarding screen with clear states (pairing, paired, expired/used, offline, rate limited).
   "Add a device" (unlocked, admin token in memory) creates a link with a copy button and expiry countdown. Pairing grants API access only and
   carries NO key material: the new device still needs the passkey, passphrase or recovery key. A paired token is `rw`, so it cannot add devices.
+- `src/stepup.js` + `app.stepUp(action)`, `app.enableStepUp()`, `app.sensitiveRequest(method, path, action)`, `app.stepUpEnabled`: human step-up. Asks the worker for a
+  single-use challenge for one action, runs `navigator.credentials.get` with `userVerification: 'required'` and `allowCredentials` from the stored ids
+  (`aegistor.stepup.ids`, ids only), exchanges the assertion for a 5 minute token kept in memory only (cleared on lock, forget, 401/403). The passkey created at onboarding
+  is registered automatically (public key via `getPublicKey()`, ES256 only) when a worker and token are present; otherwise "Enable step-up passkey" creates a dedicated
+  ES256 passkey and registers it (needs the admin token). The "Sensitive actions" fieldset has a `role="status"` `aria-live="polite"` state line and a "Confirm with
+  passkey" button; no inline scripts, CSP unchanged. No existing UI action calls a protected worker route yet, so nothing else is gated; future delete/export/key actions must use
+  `sensitiveRequest`. A failed step-up is never treated as a dead bearer token. Not verified in a real browser or with a real authenticator.
 - `src/autolock.js`, `src/app.js`, `src/config.js`.
 - `scripts/serve.js`: dev server, node `http` only, 127.0.0.1, path allowlist, CSP header. `WORKER_ORIGIN=https://... npm start`.
 
