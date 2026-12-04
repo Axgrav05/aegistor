@@ -4,6 +4,7 @@ import { TOOLS, TOOL_BY_NAME } from './tools.js';
 import { validate, isRealDate } from './validate.js';
 import { createAuditLog, digest } from './audit.js';
 import { createWriteCounters, HOUR_MS } from './counters.js';
+import { stepupForTool } from '../../anomaly-engine/src/operations.js';
 
 export const PROTOCOL_VERSION = '2025-06-18';
 
@@ -62,6 +63,10 @@ const rowHints = (r) => ({
  * @property {(req:object)=>Promise<boolean|{approved:boolean, nonce?:string, requestDigest?:string}>} [approve]
  *   human-approval hook; absent => ask denies. The request carries a one-time `nonce` and `requestDigest`;
  *   an approval is bound to that request and consumed on first use. Echoing a different nonce/digest denies.
+ * @property {(req:object)=>Promise<boolean|{verified:boolean, action?:string, nonce?:string, requestDigest?:string}>} [stepup]
+ *   human-only step-up hook for tools whose TOOL_STEPUP action is non-null (delete_expense, export_all). The host
+ *   must get a fresh user-verified WebAuthn gesture and verify it; the bridge never sees a token. Absent hook,
+ *   timeout, error, refusal, a wrong action, or a nonce/digest that is not echoed correctly all deny. Single use.
  * @property {number} [approveTimeoutMs]
  * @property {{max:number, windowMs:number}} [approvalRateLimit] cap on human prompts; every denied, invalid
  *   or asking call counts toward it (default 10 per 60s)
@@ -97,6 +102,7 @@ export function createBridge(opts) {
   const expiredKeys = new Set();
   /** @type {Map<string,string>} nonce -> request digest of approvals still pending */
   const pendingApprovals = new Map();
+  const pendingStepups = new Map();
   /** @type {number[]} */
   let attempts = [];
   let initialized = false;
@@ -164,6 +170,32 @@ export function createBridge(opts) {
     }
     if (d?.decision !== 'allow' && d?.decision !== 'ask') return { decision: 'deny', reason: d?.reason ?? 'denied', ruleId: d?.ruleId };
     return d;
+  }
+
+  /** Step-up gate. Same fail-closed, single-use, request-bound shape as askHuman, with a separate pending table. */
+  async function stepupHuman(request) {
+    if (!opts.stepup) return 'stepup-no-hook';
+    const { nonce, requestDigest, action } = request;
+    pendingStepups.set(nonce, requestDigest);
+    let timer;
+    try {
+      const res = await Promise.race([
+        Promise.resolve().then(() => opts.stepup(request)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), approveTimeout); }),
+      ]);
+      if (res === 'timeout') return 'stepup-timeout';
+      const verified = res === true || res?.verified === true;
+      const bound = pendingStepups.get(nonce) === requestDigest;
+      const echoOk = !isObj(res) || ((res.nonce === undefined || res.nonce === nonce)
+        && (res.requestDigest === undefined || res.requestDigest === requestDigest)
+        && (res.action === undefined || res.action === action));
+      return verified && bound && echoOk ? 'stepup-ok' : 'stepup-denied';
+    } catch {
+      return 'stepup-denied';
+    } finally {
+      pendingStepups.delete(nonce);
+      clearTimeout(timer);
+    }
   }
 
   /** Keep only rows policy permits; rows needing "ask" pass only if the call itself was approved. */
@@ -377,6 +409,33 @@ export function createBridge(opts) {
       if (again.decision === 'deny') {
         log('deny', 'denied_after_approval');
         return { result: toolErr(`Denied by policy after approval: ${again.reason ?? 'not permitted'}`) };
+      }
+    }
+
+    // 5b. Human-only step-up for delete/export. Undeclared tools fail closed. Agents cannot satisfy this:
+    // the hook is supplied by the host and needs a fresh user-verified WebAuthn gesture.
+    const stepAction = stepupForTool(def.name);
+    if (stepAction === undefined) {
+      log('deny', 'stepup_undeclared');
+      return { result: toolErr('Denied: step-up requirement is not declared for this tool') };
+    }
+    if (stepAction !== null) {
+      if (noteAttempt()) {
+        log('stepup-limited', 'rate_limited');
+        return { result: toolErr('Rate limited: too many approval requests') };
+      }
+      const nonce = randomBytes(16).toString('hex');
+      const requestDigest = digest({ agentId, tool: def.name, action: stepAction, args, nonce, stepup: true });
+      const su = await stepupHuman({ agentId, tool: def.name, action: stepAction, argsDigest, args, nonce, requestDigest });
+      if (su !== 'stepup-ok') {
+        log(su, 'denied');
+        const why = { 'stepup-no-hook': 'no step-up channel available', 'stepup-timeout': 'step-up timed out', 'stepup-denied': 'step-up refused' }[su];
+        return { result: toolErr(`Denied: human step-up required (${why})`, 'STEPUP_REQUIRED') };
+      }
+      const again = await evaluateCall(def, args);
+      if (again.decision === 'deny') {
+        log('deny', 'denied_after_stepup');
+        return { result: toolErr(`Denied by policy after step-up: ${again.reason ?? 'not permitted'}`) };
       }
     }
 

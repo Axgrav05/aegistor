@@ -27,6 +27,7 @@ Not implemented: resources, prompts, logging, sampling, pagination of `tools/lis
 - `policy.evaluate({tool, scope, category, date, amount, now, agentId}) -> {decision:"allow"|"deny"|"ask", reason}` (may be async). A throw or malformed answer is treated as deny. Also evaluated per row for list/summary/export; rows not allowed are withheld (count reported as `withheld_by_policy`).
 - `store`: `list(filter)`, `get(id)`, `add(expense)`, `update(id, patch)`, `delete(id)`.
 - `approve(request) -> Promise<boolean | {approved}>` for `ask`. Missing hook, rejection, error, or timeout (`approveTimeoutMs`, default 30 s) means deny.
+- `stepup(request) -> Promise<boolean | {verified, action?, nonce?, requestDigest?}>` for the human-only tools `delete_expense` (action `delete`) and `export_all` (action `export`), as declared by `TOOL_STEPUP` in the anomaly-engine. Missing hook, refusal, error, timeout, a wrong `action`, or a mismatched `nonce`/`requestDigest` means deny (`STEPUP_REQUIRED`). Each request carries a fresh nonce and is single use. The host must obtain a fresh user-verified WebAuthn gesture and verify it itself; the bridge never sees a token, and an agent cannot supply one (tool arguments are strict, so smuggled `stepup`/`token` fields are rejected).
 - `rateLimit.check({agentId, tool}) -> {allowed, reason}` (`createRateLimiter` provided).
 - `auditWriter(line)` optional sink (e.g. file append).
 
@@ -34,7 +35,7 @@ Not implemented: resources, prompts, logging, sampling, pagination of `tools/lis
 
 ## Enforcement order
 
-policy -> schema validation -> idempotent replay -> approval (if ask) -> rate limit -> execute. `add_expense` refuses existing ids. Replays with the same key and args return the original result (`_meta.replayed`) without re-asking or re-executing; same key with different args is refused. Lists are paginated (`limit` max 100, opaque `cursor`) and shrunk to `maxResultBytes`; input lines over `maxLineBytes` (1 MiB) are discarded unbuffered.
+policy -> schema validation -> idempotent replay -> rate limit -> approval (if ask) -> step-up (delete/export) -> policy re-check -> audit intent -> execute. `add_expense` refuses existing ids. Replays with the same key and args return the original result (`_meta.replayed`) without re-asking or re-executing; same key with different args is refused. Lists are paginated (`limit` max 100, opaque `cursor`) and shrunk to `maxResultBytes`; input lines over `maxLineBytes` (1 MiB) are discarded unbuffered.
 
 ## Audit log
 
@@ -46,7 +47,7 @@ Free text from stored data (category, merchant, notes, receipt ref, OCR text) is
 
 ## Known gaps
 
-No auth between process and agent (one agent per stdio process, identity set by the host); in-memory idempotency and rate state; no real store or policy integration; no step-up WebAuthn; the "more than 5 expenses dropped" guard is not implemented.
+No auth between process and agent (one agent per stdio process, identity set by the host); in-memory idempotency and rate state; no real store or policy integration; step-up is enforced here but verified by an injected host hook (no WebAuthn verification is wired into this package); the "more than 5 expenses dropped" guard is not implemented.
 
 ## Integration with @aegistor/agent-policy
 
