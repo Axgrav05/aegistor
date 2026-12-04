@@ -129,3 +129,12 @@ against an enrolled public key. Agents can never obtain it. Code: `src/stepup.js
 - `role:"user"` is only ever issued to a human: the installer's tokens, and pairing redemptions whose code was created by a human session. `POST /v1/pair` with
   `role:"user"` (the default) from an agent bearer or signed request is 403 `human_required`; agents may only create `role:"agent"` pairings. Paired `role:"user"`
   devices are `rw` at most (never admin), may request step-up challenges, and cannot enroll credentials.
+
+### Request-bound step-up (`bind`, `POST /v1/stepup/consume`)
+
+`POST /v1/stepup/challenge` also accepts `{action, bind}` where `bind` is 64 lowercase hex (the SHA-256 request digest of the
+thing being confirmed, e.g. the MCP bridge's `requestDigest`). The token minted by `/v1/stepup/verify` then carries `bind` and
+a random `jti`, and is **only** usable at `POST /v1/stepup/consume` (`{action, bind}` plus the `X-Stepup-Token` header), which
+checks action, digest, device and expiry and burns the token (single use). A bound token is refused on every ordinary
+protected route and as a bearer token, and an unbound token cannot be consumed. Human sessions only. Every failure is the same
+generic 401. Tested with synthetic assertions only; not verified with a real authenticator.

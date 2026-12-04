@@ -12,7 +12,7 @@ import { createMemoryReplayStore, defaultReplayStore, replayCacheFromStore } fro
 import { isApiPath, hasAssets, serveStatic } from './static.js';
 import { createPairing, redeemPairing } from './pair.js';
 import { opForRoute, stepupForRoute } from '../../../packages/anomaly-engine/src/operations.js';
-import { enrollCredential, listCredentials, deleteCredential, issueChallenge, verifyAssertion, noCredentials, expectedRp } from './stepup.js';
+import { enrollCredential, listCredentials, deleteCredential, issueChallenge, verifyAssertion, consumeStepup, noCredentials, expectedRp } from './stepup.js';
 
 /**
  * @typedef {Object} Options
@@ -49,9 +49,10 @@ const ROUTES = [
   [/^\/v1\/stepup\/credential\/([^/]*)$/, '/v1/stepup/credential/:id', { DELETE: 'admin' }],
   [/^\/v1\/stepup\/challenge$/, '/v1/stepup/challenge', { POST: 'ro' }],
   [/^\/v1\/stepup\/verify$/, '/v1/stepup/verify', { POST: 'ro' }],
+  [/^\/v1\/stepup\/consume$/, '/v1/stepup/consume', { POST: 'ro' }],
 ];
 /** Step-up management routes: only a human session (unsigned request, bearer role "user") may reach them. Not delegable to opts.isUser. */
-const HUMAN_ONLY_TEMPLATES = new Set(['/v1/stepup/credential', '/v1/stepup/credential/:id', '/v1/stepup/challenge', '/v1/stepup/verify']);
+const HUMAN_ONLY_TEMPLATES = new Set(['/v1/stepup/credential', '/v1/stepup/credential/:id', '/v1/stepup/challenge', '/v1/stepup/verify', '/v1/stepup/consume']);
 const STEPUP_HEADER = 'x-stepup-token';
 /** Step-up action required for a request path (test/diagnostic helper). undefined = path matches no route. */
 export function stepupActionForPath(method, pathname) {
@@ -288,6 +289,7 @@ async function dispatch(tpl, method, c, replay) {
     case 'DELETE /v1/stepup/credential/:id': return deleteCredential(c);
     case 'POST /v1/stepup/challenge': return issueChallenge(c);
     case 'POST /v1/stepup/verify': return verifyAssertion(c, replay);
+    case 'POST /v1/stepup/consume': return consumeStepup(c, replay);
     default: throw new HttpError(404, 'not_found', 'Not found');
   }
 }

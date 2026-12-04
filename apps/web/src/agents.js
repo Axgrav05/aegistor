@@ -8,7 +8,7 @@
 //  - the key is a PUBLIC Ed25519 JWK (private material is rejected);
 //  - revocation is a tombstone that wins every merge, so a stale device cannot resurrect an agent.
 import {
-  SCOPES, TOOL_SCOPE, KNOWN_TOOLS, validatePolicy, evaluate, readOnly, appendOnly, buildPolicy, parseInstant,
+  SCOPES, TOOL_SCOPE, KNOWN_TOOLS, validatePolicy, evaluate, readOnly, buildPolicy, parseInstant,
 } from '../../../packages/agent-policy/src/index.js';
 import { validateEd25519PublicKey } from '../../../packages/agent-identity/src/key.js';
 
@@ -33,14 +33,18 @@ const X_RE = /^[A-Za-z0-9_-]{43}$/;
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const THUMB_RE = /^[A-Za-z0-9_-]{43}$/;
 
-/** The only scopes an agent may ever hold. write:delete is deliberately absent. */
-export const GRANTABLE_SCOPES = Object.freeze(SCOPES.filter((s) => s !== 'write:delete'));
-const GRANTABLE_TOOLS = Object.freeze(KNOWN_TOOLS.filter((t) => t !== 'delete_expense'));
+/**
+ * The only scopes an agent may ever hold. write:delete is deliberately absent (human only). write:receipt is absent too:
+ * vault receipts are human-confirmed records tied to the amount (locked decision 6), so an agent cannot attach one.
+ */
+const NEVER_FOR_AGENTS = Object.freeze(['write:delete', 'write:receipt']);
+export const GRANTABLE_SCOPES = Object.freeze(SCOPES.filter((s) => !NEVER_FOR_AGENTS.includes(s)));
+const GRANTABLE_TOOLS = Object.freeze(KNOWN_TOOLS.filter((t) => !['delete_expense', 'link_receipt'].includes(t)));
 
 export const AGENT_TEMPLATES = Object.freeze([
   { id: 'read_only', title: 'Read only', description: 'Can read totals and expenses. Cannot change or export anything.' },
-  { id: 'log_expenses', title: 'Log expenses', description: 'Read plus add new expenses (capped per hour and in total). Receipt links need your approval.' },
-  { id: 'everything_except_delete', title: 'Everything except delete', description: 'Read, add, edit and export. Edits, receipt links and exports each need your approval. Delete is never allowed.' },
+  { id: 'log_expenses', title: 'Log expenses', description: 'Read plus add new expenses (capped per hour and in total). Cannot edit, delete, export or attach receipts.' },
+  { id: 'everything_except_delete', title: 'Everything except delete', description: 'Read, add, edit and export. Edits and exports each need your approval. Delete and receipts are never allowed.' },
   { id: 'custom', title: 'Custom', description: 'Pick the scopes yourself. Delete is never available.' },
 ]);
 const TEMPLATE_IDS = AGENT_TEMPLATES.map((t) => t.id);
@@ -119,13 +123,18 @@ export function buildAgentPolicy(o) {
   const common = { agentId, label, expiresAt };
   let r;
   if (template === 'read_only') r = readOnly({ ...common, filters: o.filters, limits: o.limits });
-  else if (template === 'log_expenses') r = appendOnly({ ...common, filters: o.filters, limits: o.limits });
+  else if (template === 'log_expenses') {
+    r = buildPolicy({
+      ...common, scopes: ['read:summary', 'read:expenses', 'write:append'], allowedTools: ['get_budget_status', 'list_expenses', 'add_expense'],
+      requireApproval: [], filters: o.filters, limits: o.limits,
+    });
+  }
   else if (template === 'everything_except_delete') {
     r = buildPolicy({
       ...common,
-      scopes: GRANTABLE_SCOPES.filter((s) => s !== 'write:delete'),
+      scopes: [...GRANTABLE_SCOPES],
       allowedTools: [...GRANTABLE_TOOLS],
-      requireApproval: ['write:edit', 'write:receipt', 'export'],
+      requireApproval: ['write:edit', 'export'],
       filters: o.filters, limits: o.limits,
     });
   } else if (template === 'custom') {
@@ -136,13 +145,13 @@ export function buildAgentPolicy(o) {
     const tools = GRANTABLE_TOOLS.filter((t) => uniq.includes(TOOL_SCOPE[t]));
     r = buildPolicy({
       ...common, scopes: uniq, allowedTools: tools,
-      requireApproval: ['write:edit', 'write:receipt', 'export'].filter((s) => uniq.includes(s)),
+      requireApproval: ['write:edit', 'export'].filter((s) => uniq.includes(s)),
       filters: o.filters, limits: o.limits,
     });
   } else return { ok: false, errors: ['unknown template'], policy: null };
   if (!r.ok) return r;
-  // Defence in depth: whatever the builder produced, delete can never be present.
-  if (r.policy.scopes.includes('write:delete') || r.policy.allowedTools.includes('delete_expense')) return { ok: false, errors: ['delete cannot be granted to an agent'], policy: null };
+  // Defence in depth: whatever the builder produced, delete and receipt attachment can never be present.
+  if (r.policy.scopes.some((s) => NEVER_FOR_AGENTS.includes(s)) || r.policy.allowedTools.some((t) => ['delete_expense', 'link_receipt'].includes(t))) return { ok: false, errors: ['delete and receipts cannot be granted to an agent'], policy: null };
   return r;
 }
 
@@ -164,7 +173,7 @@ export function validateAgentRecord(r) {
   const v = validatePolicy(r.policy);
   if (!v.ok) f('policy');
   if (r.policy.agentId !== r.agentId || r.policy.label !== r.label) f('policy identity');
-  if (r.policy.scopes.includes('write:delete') || r.policy.allowedTools.includes('delete_expense')) f('policy grants delete');
+  if (r.policy.scopes.some((s) => NEVER_FOR_AGENTS.includes(s)) || r.policy.allowedTools.some((t) => ['delete_expense', 'link_receipt'].includes(t))) f('policy grants delete or receipts');
   return r;
 }
 

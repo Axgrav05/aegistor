@@ -37,6 +37,7 @@ export const ROUTE_OPERATION = Object.freeze({
   "DELETE /v1/stepup/credential/:id": "auth",
   "POST /v1/stepup/challenge": "auth",
   "POST /v1/stepup/verify": "auth",
+  "POST /v1/stepup/consume": "auth",
 });
 
 /**
@@ -77,6 +78,7 @@ export const ROUTE_STEPUP = Object.freeze({
   "DELETE /v1/stepup/credential/:id": "key_change",
   "POST /v1/stepup/challenge": null,
   "POST /v1/stepup/verify": null,
+  "POST /v1/stepup/consume": null,
 });
 
 /** MCP tool -> step-up action. Agents (MCP bridge) can never hold a step-up token; these stay human-only / need approval. */

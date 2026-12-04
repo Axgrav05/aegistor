@@ -58,7 +58,13 @@ The bridge's tools and the vault's data do not match one to one. The adapter ref
 | `link_receipt` | human-confirmed receipts tied to the amount | refused: an agent cannot attach a receipt |
 | `delete_expense` | no delete operation | refused (and no template can grant it) |
 
-Consequence to know about: the "Log expenses" and "Everything except delete" templates grant `write:receipt`, but the vault will always refuse it. Treat that scope as unusable until receipts get an agent-safe design.
+Receipts: no agent template or custom scope grants `write:receipt` any more (and record validation rejects it), because the vault only holds human-confirmed receipts. The adapter still refuses `link_receipt` on its own.
 
 **Not done:** a process that actually hosts the bridge. A Node bridge cannot reach the vault today: the wrapped keys live in the browser's storage, so a separate process has no way to unlock the vault, and nothing routes `approve` / `stepup` prompts to the app. That needs a key-custody and approval-channel design (see the project notes) before it can be built.
 
+## Request-bound confirmation (`app.confirmSensitive`)
+
+`confirmSensitive({action, bind})` takes a fresh passkey gesture for ONE request digest and has the server verify and consume it
+(`POST /v1/stepup/consume`). Nothing is cached; every call needs its own gesture; bad input is refused before any prompt.
+`stepupHookFromApp(confirm)` turns it into the `stepup` hook the MCP bridge expects (any failure answers `verified:false`).
+Synthetic assertions only; not verified with a real authenticator.

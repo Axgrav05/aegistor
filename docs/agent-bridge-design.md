@@ -28,7 +28,8 @@ The two are linked. Wherever the key lives is where the policy runs, and the hum
 | First-contact gate (new device with no trust anchor must confirm before agent grants) | built |
 | A process that hosts the bridge and can unlock the vault | **not built** |
 | A UI that shows approval and step-up prompts | **not built** |
-| Per-request binding of a step-up to the exact request | **not built** |
+| Per-request binding of a step-up to the exact request (`bind` on the challenge, `POST /v1/stepup/consume`, `app.confirmSensitive`, `stepupHookFromApp`) | built, tested with synthetic assertions |
+| Agent templates without `write:receipt` (the vault always refuses it) | built |
 
 The bridge itself is a library plus a stdio JSON-RPC loop. The missing part is everything around it.
 
@@ -53,10 +54,26 @@ approves everything without reading. These are stated limitations, not solved pr
 | **B. Scoped keys** | Process gets a read-only or write-only subkey | Rotate the subkey | Same as A | Needs a new key hierarchy and a re-encrypted format; the current single blob cannot do it (v2) |
 | **C. Browser-hosted bridge** | Stays in the unlocked app tab; a tiny proxy forwards MCP messages | Instant; nothing to recall | Yes, it is the same UI where passkeys already work | Tab must be open and unlocked; needs a secured local link |
 | **D. Relay through the server** | In the tab | Instant | Yes | Plaintext MCP traffic would cross the server (needs end-to-end encryption between proxy and tab); more moving parts |
+| **E. Sealed inbox (write-only agents)** | Nowhere: the agent never gets a key. It drops encrypted proposals on the server; the app opens them later | Instant for new proposals (the app ignores a revoked agent) | At review time, in the app | Reads are impossible this way; needs a public-key layer in the vault |
+
+### Agent-to-server only (option E)
+
+An agent can talk 1:1 to the server, and never to the user's machine, for **writes**. The vault gets an inbox public key
+(ECDH sealed boxes). The agent signs a request to the Worker (signed requests already exist) and appends a sealed proposal
+("log this expense"). The server sees only ciphertext and the agent holds no vault key. The app opens the inbox the next
+time it is unlocked, applies the agent's policy at ingest (caps, categories, expiry, revocation) and shows what arrived.
+Approvals happen at review time instead of as live prompts, and nothing has to be running on the user's machine.
+
+It cannot do **reads**: the server only holds ciphertext, so an agent that needs to read must hold a key (A or B) or talk to
+an unlocked tab (C). Sharing a small decrypted summary with the server (for example monthly totals per category) would make
+reads 1:1 too, but it reveals that summary to the server by design, so it would have to be an explicit opt-in.
 
 ### Recommendation
 
-**Option C for v1.** The data key never leaves the browser, revocation is immediate, and approvals and passkey
+**A hybrid.** Option E for write-only agents (the common "log my expenses" case) and **option C for agents that must read.**
+If the owner wants strictly agent-to-server only, read-capable agents do not exist in v1.
+
+**Option C for the read path.** The data key never leaves the browser, revocation is immediate, and approvals and passkey
 confirmations happen in the one place that can do WebAuthn. The cost is that the app must be open and unlocked while an
 agent works. That is a reasonable v1 trade for a privacy-first tool, and it fails safe: lock the app and every agent
 call fails.
@@ -106,10 +123,11 @@ against a per-minute budget; late answers after a timeout do nothing.
 
 Defences still to build:
 
-1. **Bind a step-up to the exact request.** Today a step-up token proves "the human confirmed some delete". Better: the
-   challenge sent to the passkey includes the request digest, the Worker records it, and the token carries a `bind`
-   claim the bridge checks. A token for request X then cannot be reused for request Y. (Small Worker change plus a
-   field in the client.)
+1. **Bind a step-up to the exact request. BUILT.** The challenge takes the request digest as `bind`; the Worker stores it
+   and mints a token with a `bind` claim and a random id. `POST /v1/stepup/consume` checks that the token was minted for this
+   action and digest and burns it, so a token for request X cannot be used for request Y or twice, and a bound token can never
+   open an ordinary protected route. The app method `confirmSensitive` and the hook adapter `stepupHookFromApp` connect the
+   bridge to it. Tested with synthetic assertions only.
 2. **Prompt-fatigue limits.** A daily cap on approvals per agent, no batching ("approve all"), and an automatic deny
    when the tab is hidden for an approval that was meant to be interactive.
 3. **Out-of-tab notice.** A browser notification or a title flash so a prompt is not missed, without putting the
@@ -145,8 +163,7 @@ calls at "allow" or "deny"), specific, and honest about what they authorise.
    process or a web page cannot drive the tab; replayed and reordered messages are rejected.
 2. Approval modal wired to `approve` and `stepup`, using the `display` block. Acceptance: hostile text renders inert;
    timeout and tab-hidden both deny.
-3. Request-bound step-up (Worker `bind` + client + bridge check). Acceptance: a token minted for one request is refused
-   for another.
+3. ~~Request-bound step-up~~ done (see section 6).
 4. Prompt-fatigue limits and notice.
 5. Recovery-kit rollback pin.
 6. Real-browser and real-authenticator verification (Chrome, Safari, Firefox, hardware key), then an external review or
@@ -154,10 +171,10 @@ calls at "allow" or "deny"), specific, and honest about what they authorise.
 
 ## 10. Decisions needed from the owner
 
-1. **Option C for v1** (recommended) versus a headless bridge first.
-2. **Is "the app must be open and unlocked while an agent works" acceptable for v1?**
-3. **CSP**: allow `connect-src ws://127.0.0.1:*` (the narrowest entry that works), or avoid it by routing through the
-   server with end-to-end encryption (option D, more complex).
-4. **Request-bound step-up**: approve the small Worker change in section 6.
-5. **Agent templates**: remove `write:receipt` from them until receipts have an agent-safe design (today the vault always
-   refuses it).
+1. **Architecture:** the hybrid (option E for write-only agents, option C for read agents), option C alone, or option E
+   alone (strictly agent-to-server, no read-capable agents in v1)? Open.
+2. **Is "the app must be open and unlocked while an agent works" acceptable?** Only matters if option C is kept for reads. Open.
+3. **CSP** `connect-src ws://127.0.0.1:*`: approved, but only needed if option C is built.
+4. **Request-bound step-up:** approved and built.
+5. **Agent templates without `write:receipt`:** approved and built.
+6. **Publishing** this work to the public repo: approved.

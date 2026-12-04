@@ -98,3 +98,21 @@ export function storeFromVault({ getState, save, now = Date.now, newId = () => c
     async delete() { throw params('delete is not supported by the vault'); },
   };
 }
+
+/**
+ * Step-up hook for createBridge, backed by the app. It asks the app to confirm THIS request digest with a fresh passkey
+ * gesture and have the SERVER verify and consume it (see app.confirmSensitive), then echoes the request back as the bridge
+ * requires. Any failure (cancelled, refused, offline, mismatch, replay) answers `verified: false`, which the bridge denies.
+ * @param {(a: {action: string, bind: string}) => Promise<unknown>} confirm usually `(a) => app.confirmSensitive(a)`
+ */
+export function stepupHookFromApp(confirm) {
+  if (typeof confirm !== 'function') throw new TypeError('confirm is required');
+  return async (req) => {
+    try {
+      await confirm({ action: req.action, bind: req.requestDigest });
+      return { verified: true, action: req.action, nonce: req.nonce, requestDigest: req.requestDigest };
+    } catch {
+      return { verified: false };
+    }
+  };
+}

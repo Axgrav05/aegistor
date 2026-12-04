@@ -88,12 +88,16 @@ test('what the vault cannot store is refused, not silently dropped: notes, unkno
   assert.deepEqual(VAULT_CATEGORIES.slice(0, 2), ['', 'food']);
 });
 
-test('link_receipt cannot attach an unvalidated agent reference (vault receipts are human-confirmed)', async () => {
-  const r = await rig({ template: 'log_expenses', bridgeOver: { approve: async () => true } });
-  const l = await r.call('link_receipt', { idempotency_key: 'key-00000009', id: 'e1', receipt_ref: 'img-1', ocr_text: 'TOTAL 99.99' });
-  assert.equal(l.error.code, -32602);
-  assert.match(l.error.message, /receipts cannot be attached by an agent/);
-  assert.equal(r.getState().expenses.find((e) => e.id === 'e1').receipt, undefined);
+test('link_receipt: no template grants it, and the vault adapter refuses it even if policy were bypassed', async () => {
+  for (const template of ['read_only', 'log_expenses', 'everything_except_delete']) {
+    const r = await rig({ template, bridgeOver: { approve: async () => true } });
+    const l = await r.call('link_receipt', { idempotency_key: 'key-00000009', id: 'e1', receipt_ref: 'img-1', ocr_text: 'TOTAL 99.99' });
+    assert.equal(l.result.isError, true, template);
+    assert.match(txt(l), /Denied by policy/);
+    assert.equal(r.getState().expenses.find((e) => e.id === 'e1').receipt, undefined);
+  }
+  const store = storeFromVault({ getState: () => emptyState(), save: async () => {} });
+  await assert.rejects(store.update('e1', { receipt: { ref: 'x' } }), { code: 'params' });
 });
 
 test('edit: "ask" needs human approval, then maps merchant/amount; notes and receipts in a patch are refused', async () => {

@@ -4,13 +4,13 @@
 //
 // Storage (all through the Storage interface; values are JSON text):
 //   stepup/cred/<sha256 hex of credentialId> -> {id, pub (SPKI b64url, ES256 P-256), alg: -7, signCount, created}
-//   stepup/chal/<sha256 hex of challenge>    -> {h, sub, act, exp}      HASH ONLY: the raw challenge is never stored or logged
+//   stepup/chal/<sha256 hex of challenge>    -> {h, sub, act, exp, bind?}   HASH ONLY: the raw challenge is never stored or logged
 // A challenge is claimed exactly once, twice over (like pairing): replay-store claim AND a revision-conditional delete.
 // Every verify failure is the same generic 401; the audit trail gets a non-secret reason code through err.auditReason.
 //
 // Only ES256 is supported (COSE alg -7, SPKI P-256). RS256/EdDSA credentials are rejected at enrollment.
 import { HttpError, json, readBodyLimited } from './http.js';
-import { mintToken, b64u, unb64u, STEPUP_TOKEN_LIFETIME_S } from './auth.js';
+import { mintToken, verifyStepupToken, b64u, unb64u, STEPUP_TOKEN_LIFETIME_S } from './auth.js';
 import { STEPUP_ACTIONS, isStepupAction } from '../../../packages/anomaly-engine/src/operations.js';
 
 export const STEPUP_CHALLENGE_TTL_S = 120;
@@ -25,6 +25,7 @@ const MAX_CLIENT_DATA_BYTES = 2048;
 const MAX_AUTH_DATA_BYTES = 1024;
 const MAX_SIG_BYTES = 80; // ES256 DER is at most 72
 const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url, unpadded
+const BIND_RE = /^[0-9a-f]{64}$/; // SHA-256 hex of the exact request being confirmed (the MCP bridge's requestDigest)
 const TE = new TextEncoder();
 const DEC = new TextDecoder('utf-8', { fatal: true });
 
@@ -117,10 +118,15 @@ export async function deleteCredential(c) {
 
 /* ---------------- challenge ---------------- */
 
-/** POST /v1/stepup/challenge. Body {action}. Returns a single-use challenge bound to the bearer's device and that action. */
+/**
+ * POST /v1/stepup/challenge. Body {action} or {action, bind}. Returns a single-use challenge bound to the bearer's device and
+ * that action. With `bind` (64 hex) the resulting token is tied to that ONE request digest and is consumed via
+ * POST /v1/stepup/consume instead of being usable on ordinary routes.
+ */
 export async function issueChallenge(c) {
   const b = await parseBody(c.request, bad, 1024);
-  if (!onlyKeys(b, ['action']) || !isStepupAction(b.action)) throw bad('action');
+  if (!(onlyKeys(b, ['action']) || onlyKeys(b, ['action', 'bind'])) || !isStepupAction(b.action)) throw bad('action');
+  if (b.bind !== undefined && (typeof b.bind !== 'string' || !BIND_RE.test(b.bind))) throw bad('bind');
   const creds = await listCreds(c.storage);
   if (creds.length === 0) throw new HttpError(409, 'stepup_not_enrolled', 'No step-up credential is enrolled');
   const nowS = Math.floor(c.now() / 1000);
@@ -138,14 +144,14 @@ export async function issueChallenge(c) {
   const challenge = b64u(crypto.getRandomValues(new Uint8Array(32)));
   const h = await sha256Hex(challenge);
   const exp = nowS + STEPUP_CHALLENGE_TTL_S;
-  const r = await c.storage.put(`${CHAL_PREFIX}${h}`, JSON.stringify({ h, sub: c.principal.device, act: b.action, exp }), { expectedRev: null });
+  const r = await c.storage.put(`${CHAL_PREFIX}${h}`, JSON.stringify({ h, sub: c.principal.device, act: b.action, exp, ...(b.bind !== undefined ? { bind: b.bind } : {}) }), { expectedRev: null });
   if (!r.ok) throw new Error('challenge write failed');
   const allowCredentials = [];
   for (const { key } of creds) {
     const e = await c.storage.get(key);
     try { if (e) allowCredentials.push(JSON.parse(e.value).id); } catch { /* skip corrupt */ }
   }
-  return json({ challenge, action: b.action, expires: exp, ttlSeconds: STEPUP_CHALLENGE_TTL_S, rpId: c.rpId, allowCredentials }, 201);
+  return json({ challenge, action: b.action, ...(b.bind !== undefined ? { bind: b.bind } : {}), expires: exp, ttlSeconds: STEPUP_CHALLENGE_TTL_S, rpId: c.rpId, allowCredentials }, 201);
 }
 
 /* ---------------- assertion verification ---------------- */
@@ -214,6 +220,7 @@ export async function verifyAssertion(c, replay) {
   let rec;
   try { rec = JSON.parse(entry.value); } catch { throw fail('challenge_corrupt'); }
   if (!rec || !ctEqualStr(rec.h, h) || !isStepupAction(rec.act)) throw fail('challenge_corrupt');
+  if (rec.bind !== undefined && (typeof rec.bind !== 'string' || !BIND_RE.test(rec.bind))) throw fail('challenge_corrupt');
   const nowS = Math.floor(c.now() / 1000);
   if (!(Number.isInteger(rec.exp) && rec.exp > nowS)) {
     try { await c.storage.delete(key, { expectedRev: entry.rev }); } catch { /* best effort */ }
@@ -261,9 +268,28 @@ export async function verifyAssertion(c, replay) {
 
   // 6. Mint. Scope is inherited from the bearer, never above it. Single action class. 5 minutes.
   const exp = nowS + STEPUP_TOKEN_LIFETIME_S;
-  const token = await mintToken(c.env, { sub: c.principal.device, scope: c.principal.scope, role: 'user', stepup: true, act: rec.act, exp });
+  const token = await mintToken(c.env, { sub: c.principal.device, scope: c.principal.scope, role: 'user', stepup: true, act: rec.act, ...(rec.bind !== undefined ? { bind: rec.bind, jti: b64u(crypto.getRandomValues(new Uint8Array(16))) } : {}), exp });
   c.audit({ stepupAction: rec.act });
-  return json({ token, action: rec.act, scope: c.principal.scope, expires: exp, ttlSeconds: STEPUP_TOKEN_LIFETIME_S }, 200);
+  return json({ token, action: rec.act, ...(rec.bind !== undefined ? { bind: rec.bind } : {}), scope: c.principal.scope, expires: exp, ttlSeconds: STEPUP_TOKEN_LIFETIME_S }, 200);
+}
+
+/**
+ * POST /v1/stepup/consume. Body {action, bind}; header X-Stepup-Token. Confirms that a human passkey gesture was made for
+ * EXACTLY this request digest and action, and burns the token (single use). This is how a bridge host gets a server-verified
+ * answer for one specific request; a token minted for request X cannot be consumed for request Y, and cannot be consumed twice.
+ * Every failure is the same generic 401.
+ */
+export async function consumeStepup(c, replay) {
+  const b = await parseBody(c.request, fail, 1024);
+  if (!onlyKeys(b, ['action', 'bind']) || !isStepupAction(b.action) || typeof b.bind !== 'string' || !BIND_RE.test(b.bind)) throw fail('shape');
+  const tok = c.request.headers.get('x-stepup-token');
+  let ok = false;
+  try { ok = await verifyStepupToken(tok, c.env, { now: c.now, principal: c.principal, action: b.action, bind: b.bind }); } catch { ok = false; }
+  if (!ok) throw fail('token');
+  const nowS = Math.floor(c.now() / 1000);
+  if (!(await replay.checkAndStore(`stepup-consume:${await sha256Hex(tok)}`, nowS + STEPUP_TOKEN_LIFETIME_S + 60, nowS))) throw fail('token_replayed');
+  c.audit({ stepupAction: b.action });
+  return json({ consumed: true, action: b.action, bind: b.bind }, 200);
 }
 
 export { STEPUP_ACTIONS };

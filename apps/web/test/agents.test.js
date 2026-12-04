@@ -80,16 +80,18 @@ test('templates: read_only has no write or export; log_expenses can append; both
   const le = buildAgentPolicy({ template: 'log_expenses', ...o });
   assert.ok(le.ok);
   assert.ok(le.policy.scopes.includes('write:append'));
-  assert.ok(!le.policy.scopes.includes('write:edit') && !le.policy.scopes.includes('export') && !le.policy.scopes.includes('write:delete'));
+  assert.ok(!le.policy.scopes.includes('write:edit') && !le.policy.scopes.includes('export') && !le.policy.scopes.includes('write:delete') && !le.policy.scopes.includes('write:receipt'));
+  assert.ok(!le.policy.allowedTools.includes('link_receipt'));
   assert.deepEqual(le.policy.limits, { writesPerHour: 20, writesTotal: 200 });
 });
 
-test('everything_except_delete: edit, receipt and export need approval; delete is absent', () => {
+test('everything_except_delete: edit and export need approval; delete and receipts are absent', () => {
   const r = buildAgentPolicy({ template: 'everything_except_delete', agentId: 'a1', label: 'A', expiresAt: IN(DAY) });
   assert.ok(r.ok);
   assert.ok(r.policy.scopes.includes('write:edit') && r.policy.scopes.includes('export'));
-  assert.deepEqual([...r.policy.requireApproval].sort(), ['export', 'write:edit', 'write:receipt']);
+  assert.deepEqual([...r.policy.requireApproval].sort(), ['export', 'write:edit']);
   assert.ok(!r.policy.scopes.includes('write:delete') && !r.policy.allowedTools.includes('delete_expense'));
+  assert.ok(!r.policy.scopes.includes('write:receipt') && !r.policy.allowedTools.includes('link_receipt'));
 });
 
 test('custom: bounded to grantable scopes; delete and unknown scopes can never be requested', () => {
@@ -98,10 +100,11 @@ test('custom: bounded to grantable scopes; delete and unknown scopes can never b
   assert.ok(ok.ok);
   assert.deepEqual(ok.policy.scopes, ['read:summary', 'write:append']);
   assert.deepEqual([...ok.policy.allowedTools].sort(), ['add_expense', 'get_budget_status']);
-  for (const scopes of [['write:delete'], ['read:summary', 'write:delete'], ['nope'], [], undefined, 'read:summary', [1]]) {
+  for (const scopes of [['write:delete'], ['write:receipt'], ['read:summary', 'write:delete'], ['read:summary', 'write:receipt'], ['nope'], [], undefined, 'read:summary', [1]]) {
     assert.equal(buildAgentPolicy({ ...o, scopes }).ok, false, JSON.stringify(scopes));
   }
   assert.equal(GRANTABLE_SCOPES.includes('write:delete'), false);
+  assert.equal(GRANTABLE_SCOPES.includes('write:receipt'), false);
   assert.equal(buildAgentPolicy({ template: 'admin', agentId: 'a1', label: 'A', expiresAt: IN(DAY) }).ok, false);
 });
 

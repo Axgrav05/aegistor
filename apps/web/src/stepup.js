@@ -8,6 +8,7 @@ import { toB64u, fromB64u } from '../../../packages/passkey-unlock/src/index.js'
 export const STEPUP_ACTIONS = Object.freeze(['delete', 'export', 'key_change', 'agent_permission']);
 export const STEPUP_IDS_KEY = 'aegistor.stepup.ids'; // credential ids only (public identifiers, not secrets)
 export const STEPUP_HEADER = 'X-Stepup-Token';
+const BIND_RE = /^[0-9a-f]{64}$/; // SHA-256 hex of the exact request being confirmed (the MCP bridge's requestDigest)
 const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_IDS = 20;
@@ -34,6 +35,7 @@ export const STEPUP_MESSAGES = Object.freeze({
   BAD_RESPONSE: 'The server gave an unexpected answer. Nothing was changed.',
   TOKEN_REJECTED: 'The server rejected this device\'s token. It may have expired.',
   BAD_ACTION: 'Unknown action.',
+  BAD_BIND: 'That confirmation was not tied to a valid request. Nothing was changed.',
   enabled: 'Step-up passkey enabled.',
 });
 export const stepUpMessage = (e) => STEPUP_MESSAGES[e?.code] ?? STEPUP_MESSAGES.BAD_RESPONSE;
@@ -61,21 +63,22 @@ export function buildAssertionOptions({ challenge, rpId, credentialIds }) {
  *   action: string, credentialIds?: string[]}} a
  * @returns {Promise<{token: string, action: string, expires: number}>} throws StepUpError
  */
-export async function requestStepUp({ fetchFn, workerOrigin, token, credentials, rpId, action, credentialIds = [] }) {
+export async function requestStepUp({ fetchFn, workerOrigin, token, credentials, rpId, action, bind, credentialIds = [] }) {
   if (!workerOrigin) throw new StepUpError('NOT_CONFIGURED');
+  if (bind !== undefined && (typeof bind !== 'string' || !BIND_RE.test(bind))) throw new StepUpError('BAD_BIND');
   if (!token) throw new StepUpError('NO_TOKEN');
   if (!STEPUP_ACTIONS.includes(action)) throw new StepUpError('BAD_ACTION');
   if (!credentials || typeof credentials.get !== 'function') throw new StepUpError('UNSUPPORTED');
   const auth = { authorization: `Bearer ${token}` };
 
-  const cres = await post(fetchFn, `${workerOrigin}/v1/stepup/challenge`, auth, { action });
+  const cres = await post(fetchFn, `${workerOrigin}/v1/stepup/challenge`, auth, bind === undefined ? { action } : { action, bind });
   if (cres.status === 409) throw new StepUpError('NOT_ENROLLED');
   if (cres.status === 403) throw new StepUpError('NOT_ALLOWED');
   if (cres.status === 401) throw new StepUpError('TOKEN_REJECTED');
   if (cres.status === 429) throw new StepUpError('RATE_LIMITED');
   if (!cres.ok) throw new StepUpError('NETWORK');
   const ch = await readJson(cres);
-  if (!ch || typeof ch.challenge !== 'string' || ch.action !== action) throw new StepUpError('BAD_RESPONSE');
+  if (!ch || typeof ch.challenge !== 'string' || ch.action !== action || ch.bind !== bind) throw new StepUpError('BAD_RESPONSE');
   // Prefer the ids this device stored; otherwise the server's list of enrolled credentials.
   const ids = credentialIds.length > 0 ? credentialIds : Array.isArray(ch.allowCredentials) ? ch.allowCredentials : [];
   const options = buildAssertionOptions({ challenge: ch.challenge, rpId, credentialIds: ids });
@@ -98,8 +101,28 @@ export async function requestStepUp({ fetchFn, workerOrigin, token, credentials,
   if (vres.status === 429) throw new StepUpError('RATE_LIMITED');
   if (!vres.ok) throw new StepUpError('NETWORK');
   const r = await readJson(vres);
-  if (!r || typeof r.token !== 'string' || !TOKEN_RE.test(r.token) || r.action !== action || !Number.isSafeInteger(r.expires)) throw new StepUpError('BAD_RESPONSE');
-  return { token: r.token, action, expires: r.expires };
+  if (!r || typeof r.token !== 'string' || !TOKEN_RE.test(r.token) || r.action !== action || r.bind !== bind || !Number.isSafeInteger(r.expires)) throw new StepUpError('BAD_RESPONSE');
+  return { token: r.token, action, expires: r.expires, ...(bind !== undefined ? { bind } : {}) };
+}
+
+/**
+ * Asks the server to CONSUME a request-bound step-up token: it must have been minted for exactly this action and request
+ * digest, and it works once. Resolves on success; throws StepUpError (DENIED for any mismatch, replay or expiry).
+ */
+export async function consumeStepUp({ fetchFn, workerOrigin, token, stepupToken, action, bind }) {
+  if (!workerOrigin) throw new StepUpError('NOT_CONFIGURED');
+  if (!token) throw new StepUpError('NO_TOKEN');
+  if (!STEPUP_ACTIONS.includes(action)) throw new StepUpError('BAD_ACTION');
+  if (typeof bind !== 'string' || !BIND_RE.test(bind)) throw new StepUpError('BAD_BIND');
+  if (typeof stepupToken !== 'string' || !TOKEN_RE.test(stepupToken)) throw new StepUpError('BAD_RESPONSE');
+  const res = await post(fetchFn, `${workerOrigin}/v1/stepup/consume`, { authorization: `Bearer ${token}`, [STEPUP_HEADER.toLowerCase()]: stepupToken }, { action, bind });
+  if (res.status === 401) throw new StepUpError('DENIED');
+  if (res.status === 403) throw new StepUpError('NOT_ALLOWED');
+  if (res.status === 429) throw new StepUpError('RATE_LIMITED');
+  if (!res.ok) throw new StepUpError('NETWORK');
+  const r = await readJson(res);
+  if (!r || r.consumed !== true || r.action !== action || r.bind !== bind) throw new StepUpError('BAD_RESPONSE');
+  return true;
 }
 
 /**

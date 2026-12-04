@@ -8,7 +8,7 @@ import { startReceipt, expenseFromConfirmed } from './receipt-flow.js';
 import { DEFAULT_AUTO_LOCK_MS, parseWorkerOrigin } from './config.js';
 import { redeemPairCode, createPairLink } from './pairing.js';
 import { connectAgent, revokeAgent, listAgents, agentKeysSecret, AgentError } from './agents.js';
-import { requestStepUp, createStepUpCredential, registerStepUpCredential, parseStoredIds, StepUpError, STEPUP_IDS_KEY, STEPUP_HEADER } from './stepup.js';
+import { requestStepUp, consumeStepUp, createStepUpCredential, registerStepUpCredential, parseStoredIds, StepUpError, STEPUP_IDS_KEY, STEPUP_HEADER, STEPUP_ACTIONS } from './stepup.js';
 
 export const RECORD_KEY = 'aegistor.vault';
 export const FIRST_SYNC_KEY = 'aegistor.trust.unverified'; // persisted until the user accepts: a lock/unlock must not clear the warning
@@ -125,6 +125,24 @@ export function createApp(deps) {
       const r = await requestStepUp({ fetchFn, workerOrigin, token, credentials, rpId, action, credentialIds: stepupIds });
       stepupCache.set(action, r);
       return r;
+    },
+
+    /**
+     * Confirms ONE specific request with a fresh passkey gesture and has the SERVER verify it. `bind` is the request digest
+     * (64 hex, e.g. the MCP bridge's requestDigest). The token is minted for exactly that digest and action, never cached,
+     * and consumed once; a token for another request, or a second use, is refused. Throws StepUpError.
+     * @returns {Promise<{verified: true, action: string, bind: string}>}
+     */
+    async confirmSensitive({ action, bind }) {
+      requireOpen();
+      // Validate BEFORE any passkey prompt: a request that can never be consumed must not ask the human for a gesture.
+      if (!STEPUP_ACTIONS.includes(action)) throw new StepUpError('BAD_ACTION');
+      if (typeof bind !== 'string' || !/^[0-9a-f]{64}$/.test(bind)) throw new StepUpError('BAD_BIND');
+      try {
+        const r = await requestStepUp({ fetchFn, workerOrigin, token, credentials, rpId, action, bind, credentialIds: stepupIds });
+        await consumeStepUp({ fetchFn, workerOrigin, token, stepupToken: r.token, action, bind });
+      } catch (e) { if (e?.code === 'TOKEN_REJECTED') token = null; throw e; }
+      return { verified: true, action, bind };
     },
 
     /**

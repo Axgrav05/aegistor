@@ -63,15 +63,18 @@ function loadSecrets(env) {
 }
 
 /**
- * @param {{sub: string, scope: string, role?: 'user'|'agent', stepup?: true, act?: string, exp?: number, aud?: string, iss?: string, kid?: string}} claims
+ * @param {{sub: string, scope: string, role?: 'user'|'agent', stepup?: true, act?: string, bind?: string, exp?: number, aud?: string, iss?: string, kid?: string}} claims
+ *   `bind` (64 hex, step-up tokens only) ties the token to ONE request digest; see verifyStepupToken.
  * @param {string} secret exp defaults to now + 15 min
  */
 export async function signToken(claims, secret) {
   if (claims.stepup !== undefined && (claims.stepup !== true || typeof claims.act !== 'string')) throw new Error('stepup claims invalid');
+  if (claims.bind !== undefined && (claims.stepup !== true || typeof claims.bind !== 'string' || !/^[0-9a-f]{64}$/.test(claims.bind))) throw new Error('bind claim invalid');
+  if (claims.jti !== undefined && (claims.bind === undefined || typeof claims.jti !== 'string' || !/^[A-Za-z0-9_-]{16,43}$/.test(claims.jti))) throw new Error('jti claim invalid');
   const exp = claims.exp ?? Math.floor(Date.now() / 1000) + DEFAULT_TOKEN_LIFETIME_S;
   const payload = b64u(te.encode(JSON.stringify({
     sub: claims.sub, scope: claims.scope, ...(claims.role !== undefined ? { role: claims.role } : {}),
-    ...(claims.stepup === true ? { stepup: true, act: claims.act } : {}), exp, aud: claims.aud ?? 'aegistor', iss: claims.iss ?? 'aegistor', kid: claims.kid ?? 'default',
+    ...(claims.stepup === true ? { stepup: true, act: claims.act, ...(claims.bind !== undefined ? { bind: claims.bind } : {}), ...(claims.jti !== undefined ? { jti: claims.jti } : {}) } : {}), exp, aud: claims.aud ?? 'aegistor', iss: claims.iss ?? 'aegistor', kid: claims.kid ?? 'default',
   })));
   const sig = await crypto.subtle.sign('HMAC', await hmacKey(secret, 'sign'), te.encode(payload));
   return `${payload}.${b64u(new Uint8Array(sig))}`;
@@ -106,7 +109,7 @@ export async function verifyToken(request, env, deps) {
   const c = await decodeVerified(m[1], env);
   if (!c) return null;
   // A step-up token is never a bearer token: it only ever travels in X-Stepup-Token.
-  if (c.stepup !== undefined || c.act !== undefined) return null;
+  if (c.stepup !== undefined || c.act !== undefined || c.bind !== undefined || c.jti !== undefined) return null;
   const now = Math.floor(deps.now() / 1000);
   const cap = Math.min(MAX_TOKEN_LIFETIME_S, Number(env.MAX_TOKEN_LIFETIME_SECONDS) > 0 ? Number(env.MAX_TOKEN_LIFETIME_SECONDS) : MAX_TOKEN_LIFETIME_S);
   if (c.exp <= now || c.exp > now + cap) return null; // expired, or not short-lived
@@ -121,13 +124,18 @@ const RANK = { ro: 1, rw: 2, admin: 3 };
  * Verifies an X-Stepup-Token value for a request already authenticated as `principal` (role "user").
  * Requires: valid signature, stepup === true, role "user", act === action, sub === principal.device,
  * scope not above the principal's, unexpired and minted for at most STEPUP_TOKEN_LIFETIME_S.
+ * REQUEST BINDING: a token minted with a `bind` claim is valid ONLY when the caller supplies the same `bind`, and a token
+ * without one is valid only when the caller supplies none. So a bound token can never open an ordinary protected route,
+ * and an unbound token can never stand in for a specific request.
  * @returns {Promise<boolean>}
  */
-export async function verifyStepupToken(token, env, { now, principal, action }) {
+export async function verifyStepupToken(token, env, { now, principal, action, bind }) {
   if (typeof token !== 'string' || token.length > 2048) return false;
   const c = await decodeVerified(token, env);
   if (!c) return false;
   const t = Math.floor(now() / 1000);
+  if ((c.bind !== undefined) !== (bind !== undefined)) return false;
+  if (c.bind !== undefined && (typeof c.bind !== 'string' || c.bind !== bind)) return false;
   return c.stepup === true && c.role === 'user' && c.act === action && c.sub === principal.device
     && RANK[c.scope] <= RANK[principal.scope] && c.exp > t && c.exp <= t + STEPUP_TOKEN_LIFETIME_S;
 }
