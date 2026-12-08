@@ -25,6 +25,15 @@ test('buildCsp: strict, no inline/eval, worker origin only in connect-src', () =
   assert.throws(() => buildCsp('https://w.example/x'));
 });
 
+test('buildCsp: the loopback link entry is opt-in, narrow, and the only wildcard', () => {
+  assert.doesNotMatch(buildCsp('https://w.example'), /127\.0\.0\.1|ws:/);
+  const csp = buildCsp('https://w.example', { loopbackLink: true });
+  assert.match(csp, /connect-src 'self' https:\/\/w\.example ws:\/\/127\.0\.0\.1:\*;/);
+  assert.deepEqual(csp.match(/\*/g), ['*']);
+  assert.doesNotMatch(csp, /unsafe-|data:|localhost/);
+  assert.match(buildCsp(null, { loopbackLink: true }), /connect-src 'self' ws:\/\/127\.0\.0\.1:\*;/);
+});
+
 test('readWorkerOrigin ignores unreplaced placeholder and junk', () => {
   const doc = (c) => ({ querySelector: () => ({ content: c }) });
   assert.equal(readWorkerOrigin(doc(WORKER_PLACEHOLDER)), null);

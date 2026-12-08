@@ -161,8 +161,12 @@ calls at "allow" or "deny"), specific, and honest about what they authorise.
 ## 9. Build order
 
 0. ~~Option E sealed inbox~~ done (agent to server only; the app opens, verifies, applies policy at ingest).
-1. Loopback transport: proxy, pairing, session encryption, Host/Origin checks, CSP entry. Acceptance: another local
-   process or a web page cannot drive the tab; replayed and reordered messages are rejected.
+1. Loopback transport: proxy, pairing, session encryption, Host/Origin checks, CSP entry. **Transport BUILT**
+   (`packages/bridge-link`, 16 tests over real sockets: wrong code, replay, reorder, tamper, reflection, DNS-rebinding Host,
+   foreign Origin, frame abuse, lockout after five failed pairings; CSP entry is opt-in via `buildCsp`). Still to do: the app
+   pairing screen and bridge construction on connect, and a check in real browsers (mixed-content rules for `ws://127.0.0.1`
+   from an https page differ by browser). Acceptance: another local process or a web page cannot drive the tab; replayed and
+   reordered messages are rejected.
 2. Approval modal wired to `approve` and `stepup`, using the `display` block. Acceptance: hostile text renders inert;
    timeout and tab-hidden both deny.
 3. ~~Request-bound step-up~~ done (see section 6).

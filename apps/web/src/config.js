@@ -20,13 +20,15 @@ export function parseWorkerOrigin(value) {
   return u.origin;
 }
 
-/** The CSP string. `workerOrigin` is null when no worker is configured (connect-src 'self' only). */
-export function buildCsp(workerOrigin = null) {
+/** The CSP string. `workerOrigin` is null when no worker is configured (connect-src 'self' only). `loopbackLink` adds the one
+ * narrow entry the local agent bridge needs; it is never on by default. */
+export function buildCsp(workerOrigin = null, { loopbackLink = false } = {}) {
   const origin = workerOrigin === null ? null : parseWorkerOrigin(workerOrigin);
   if (workerOrigin !== null && origin === null) throw new Error('invalid worker origin');
   return [
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:", "manifest-src 'self'",
-    `connect-src 'self'${origin ? ` ${origin}` : ''}`,
+    // The agent bridge link (design option C) talks to the local aegistor-mcp proxy on loopback. Off unless asked for.
+    `connect-src 'self'${origin ? ` ${origin}` : ''}${loopbackLink ? ' ws://127.0.0.1:*' : ''}`,
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join('; ');
 }

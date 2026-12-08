@@ -1,0 +1,13 @@
+{
+  "name": "@aegistor/bridge-link",
+  "version": "0.1.0",
+  "description": "Encrypted loopback link between the keyless aegistor-mcp stdio proxy and the unlocked app tab",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "exports": { ".": "./src/index.js", "./tab": "./src/tab.js", "./session": "./src/session.js" },
+  "bin": { "aegistor-mcp": "src/cli.js" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "engines": { "node": ">=22" },
+  "license": "Apache-2.0"
+}
