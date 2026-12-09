@@ -52,9 +52,15 @@ export function createApp(deps) {
   let stepupIds = []; // enrolled step-up credential ids (public identifiers; persisted)
   const stepupCache = new Map(); // action -> {token, expires}: memory ONLY, cleared on lock/forget/any rejection
   let token = null; // bearer token: memory ONLY (never storage/URL). Survives lock; cleared by forget(), any 401, or page unload
+  const lockListeners = new Set(); // called (before key material is dropped) every time the app locks
   const autolock = createAutoLock({
     timeoutMs: autoLockMs, setTimer, clearTimer,
-    onLock: (reason) => { stepupCache.clear(); const info = closeStore(); onLocked({ reason, ...info }); }, // key material goes; the API token stays
+    onLock: (reason) => {
+      stepupCache.clear();
+      for (const f of [...lockListeners]) { try { f(reason); } catch { /* a listener must never stop the lock */ } }
+      const info = closeStore();
+      onLocked({ reason, ...info });
+    }, // key material goes; the API token stays
   });
 
   function closeStore() {
@@ -243,6 +249,24 @@ export function createApp(deps) {
       const s = requireOpen();
       const { state, expense } = editExpense(s.state, id, patch, { now });
       return { expense, sync: await s.save(state) };
+    },
+
+    /** Runs `fn(reason)` whenever the app locks. Returns an unsubscribe function. The agent link uses this to hang up. */
+    onLock(fn) { if (typeof fn !== 'function') throw new TypeError('fn required'); lockListeners.add(fn); return () => lockListeners.delete(fn); },
+
+    /**
+     * What the agent bridge needs to run against the open vault (see bridge-adapters.js). Calls through it deliberately do NOT
+     * count as user activity, so an agent polling the vault cannot keep the app unlocked: the idle timer still runs out.
+     * Every access re-checks that the vault is open, so a lock takes effect on the very next call.
+     */
+    bridgeContext() {
+      requireOpen(); // refuses when locked; counts as activity once, at connect time
+      const open = () => { if (!store || !store.isOpen) throw new AppError('LOCKED', 'app is locked'); return store; };
+      return {
+        getState: () => open().state,
+        save: (state) => open().save(state),
+        trusted: () => !firstSyncPending,
+      };
     },
 
     /** True while an unverified first sync is awaiting the user's confirmation. Agent grants and the server key list are refused meanwhile. */
