@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { sha256Hex, hmacSha256Hex, randomHex } from './hash.js';
 
 export const GENESIS_HASH = '0'.repeat(64);
 
@@ -13,11 +13,11 @@ export function canonical(v) {
 
 /**
  * SHA-256, or HMAC-SHA-256 when a key is given.
- * @param {any} v @param {string} [salt] @param {string|Buffer} [key]
+ * @param {any} v @param {string} [salt] @param {string|Uint8Array} [key]
  */
 export function digest(v, salt = '', key) {
-  const h = key !== undefined ? createHmac('sha256', key) : createHash('sha256');
-  return h.update(salt).update(canonical(v)).digest('hex');
+  const text = salt + canonical(v);
+  return key !== undefined ? hmacSha256Hex(key, text) : sha256Hex(text);
 }
 
 /**
@@ -31,7 +31,7 @@ export function digest(v, salt = '', key) {
  * Pass `hmacKey` to verify a keyed chain (createAuditLog({hmacKey})). A keyed chain cannot be
  * recomputed by someone who can write the log file but lacks the key. Either way, publish
  * head() to an external anchor (another host, append-only store) to detect tail truncation.
- * @param {{expectedHead?: string, hmacKey?: string|Buffer}} [opts]
+ * @param {{expectedHead?: string, hmacKey?: string|Uint8Array}} [opts]
  * @returns {{ok:boolean, length:number, brokenAt?:number, reason?:string}}
  */
 export function verifyAuditChain(entries, opts = {}) {
@@ -60,14 +60,14 @@ export function verifyAuditChain(entries, opts = {}) {
  * hmacKey: keys the chain hashes with HMAC-SHA-256. argsDigest then defaults to an HMAC with a
  * random per-process salt (digests are not comparable across restarts and cannot be brute-forced
  * from low-entropy args without the key). Anchor head() externally; see verifyAuditChain.
- * @param {{writer?: (line:string)=>void, now?: ()=>number, salt?: string, hmacKey?: string|Buffer}} [opts]
+ * @param {{writer?: (line:string)=>void, now?: ()=>number, salt?: string, hmacKey?: string|Uint8Array}} [opts]
  */
 export function createAuditLog(opts = {}) {
   /** @type {AuditEntry[]} */
   const entries = [];
   let head = GENESIS_HASH;
   const now = opts.now ?? Date.now;
-  const argsSalt = opts.salt ?? (opts.hmacKey !== undefined ? randomBytes(16).toString('hex') : '');
+  const argsSalt = opts.salt ?? (opts.hmacKey !== undefined ? randomHex(16) : '');
   return {
     /** @param {{agentId:string, tool:string, decision:string, args?:any, status:string}} e */
     append(e) {

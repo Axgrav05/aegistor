@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { randomBytes } from 'node:crypto';
+import { randomHex, byteLength } from './hash.js';
 import { TOOLS, TOOL_BY_NAME } from './tools.js';
 import { validate, isRealDate } from './validate.js';
 import { createAuditLog, digest } from './audit.js';
@@ -84,7 +84,7 @@ const rowHints = (r) => ({
  * @property {{get:(agentId:string)=>any, record:(agentId:string, nowMs:number)=>any}} [writeCounters] persistence hook, see counters.js
  * @property {ReturnType<typeof createAuditLog>} [audit]
  * @property {(line:string)=>void} [auditWriter]  sink; if it throws, writes are refused (fail closed)
- * @property {string|Buffer} [hmacKey]  keys the audit chain (see audit.js; anchor head() externally)
+ * @property {string|Uint8Array} [hmacKey]  keys the audit chain (see audit.js; anchor head() externally)
  * @property {boolean} [exposeWithheldCount]  return withheld_by_policy count (default: only some_withheld boolean)
  * @property {()=>number} [now]
  * @property {number} [maxLineBytes]
@@ -404,7 +404,7 @@ export function createBridge(opts) {
         log('ask-limited', 'rate_limited');
         return { result: toolErr('Rate limited: too many approval requests') };
       }
-      const nonce = randomBytes(16).toString('hex');
+      const nonce = randomHex(16);
       const requestDigest = digest({ agentId, tool: def.name, scope: def.scope, args, nonce });
       finalDecision = await askHuman({ agentId, tool: def.name, scope: def.scope, argsDigest, args: freezeClone(args), reason: decision.reason, nonce, requestDigest, display: renderRequest({ agentId, tool: def.name, scope: def.scope, args, requestDigest }) });
       if (finalDecision !== 'ask-approved') {
@@ -433,7 +433,7 @@ export function createBridge(opts) {
         log('stepup-limited', 'rate_limited');
         return { result: toolErr('Rate limited: too many approval requests') };
       }
-      const nonce = randomBytes(16).toString('hex');
+      const nonce = randomHex(16);
       const requestDigest = digest({ agentId, tool: def.name, action: stepAction, args, nonce, stepup: true });
       const su = await stepupHuman({ agentId, tool: def.name, action: stepAction, argsDigest, args: freezeClone(args), nonce, requestDigest, display: renderRequest({ agentId, tool: def.name, scope: def.scope, action: stepAction, args, requestDigest }) });
       if (su !== 'stepup-ok') {
@@ -532,7 +532,7 @@ export function createBridge(opts) {
 
   /** @param {string} line one newline-delimited message @returns {Promise<string|null>} */
   async function handleLine(line) {
-    if (Buffer.byteLength(line) > maxLine) return JSON.stringify(rpcErr(null, E.INVALID_REQUEST, 'Request too large'));
+    if (byteLength(line) > maxLine) return JSON.stringify(rpcErr(null, E.INVALID_REQUEST, 'Request too large'));
     let msg;
     try { msg = JSON.parse(line); } catch { return JSON.stringify(rpcErr(null, E.PARSE, 'Parse error')); }
     const res = await handleMessage(msg);
@@ -542,15 +542,16 @@ export function createBridge(opts) {
   /**
    * Serve newline-delimited JSON-RPC from input to output. Requests are processed in order.
    * Lines above maxLineBytes are discarded without buffering and answered with one error.
-   * @param {AsyncIterable<Buffer|string>} input @param {{write:(s:string)=>any}} output
+   * @param {AsyncIterable<Uint8Array|string>} input @param {{write:(s:string)=>any}} output
    */
   async function serve(input, output) {
     let buf = '';
+    const utf8 = new TextDecoder();
     let skipping = false;
     let chain = Promise.resolve();
     const emit = (line) => { chain = chain.then(async () => { const r = await handleLine(line); if (r) output.write(r + '\n'); }); };
     for await (const chunk of input) {
-      buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      buf += typeof chunk === 'string' ? chunk : utf8.decode(chunk, { stream: true });
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
