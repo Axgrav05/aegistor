@@ -3,6 +3,9 @@
 
 export const DEFAULT_AUTO_LOCK_MS = 5 * 60 * 1000;
 export const WORKER_PLACEHOLDER = '__WORKER_ORIGIN__';
+/** Marks where index.html's CSP may gain the loopback agent link entry. Removed unless the link is switched on. */
+export const LINK_PLACEHOLDER = '__LINK_SRC__';
+export const LINK_SRC = 'ws://127.0.0.1:*';
 
 /**
  * Accepts a bare origin only: https, or http for loopback dev. Anything else (paths, credentials,
@@ -28,7 +31,7 @@ export function buildCsp(workerOrigin = null, { loopbackLink = false } = {}) {
   return [
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:", "manifest-src 'self'",
     // The agent bridge link (design option C) talks to the local aegistor-mcp proxy on loopback. Off unless asked for.
-    `connect-src 'self'${origin ? ` ${origin}` : ''}${loopbackLink ? ' ws://127.0.0.1:*' : ''}`,
+    `connect-src 'self'${origin ? ` ${origin}` : ''}${loopbackLink ? ` ${LINK_SRC}` : ''}`,
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join('; ');
 }

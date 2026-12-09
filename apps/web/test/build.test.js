@@ -83,3 +83,21 @@ test('findImports: a quoted word "from" in a string list is not an import', () =
   const src = "const K = ['categories', 'from', 'to'];\nimport { a } from './a.js';\nexport * from \"./b.js\";\nconst m = await import('./c.js');";
   assert.deepEqual(findImports(src).map((i) => i.spec), ['./a.js', './b.js', './c.js']);
 });
+
+test('build: the agent link CSP entry is absent by default and added only with loopbackLink', async () => {
+  const off = await readFile(path.join((await fresh()).outDir, 'index.html'), 'utf8');
+  assert.doesNotMatch(off, /127\.0\.0\.1|__LINK_SRC__/);
+  const d = await mkdtemp(path.join(tmpdir(), 'aeg-dist-')); dirs.push(d);
+  const on = await readFile(path.join((await build({ outDir: d, loopbackLink: true })).outDir, 'index.html'), 'utf8');
+  assert.match(on, /connect-src 'self' ws:\/\/127\.0\.0\.1:\*; /);
+  assert.ok(!on.includes('__LINK_SRC__'));
+});
+
+test('build: only the browser half of bridge-link is bundled (no Node proxy code in dist)', async () => {
+  const r = await fresh();
+  assert.ok(r.files.includes('vendor/bridge-link/src/tab.js'));
+  assert.ok(!r.files.some((f) => /bridge-link\/src\/(ws|proxy|cli)\.js$/.test(f)));
+  for (const f of r.files.filter((x) => x.endsWith('.js') && x !== 'sw.js')) {
+    assert.doesNotMatch(await readFile(path.join(r.outDir, f), 'utf8'), /from ['"]node:/, f);
+  }
+});

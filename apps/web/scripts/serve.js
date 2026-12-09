@@ -7,7 +7,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { buildCsp, parseWorkerOrigin, WORKER_PLACEHOLDER } from '../src/config.js';
+import { buildCsp, parseWorkerOrigin, WORKER_PLACEHOLDER, LINK_PLACEHOLDER, LINK_SRC } from '../src/config.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const HOST = '127.0.0.1';
@@ -15,7 +15,9 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const ALLOWED = [
   /^\/apps\/web\/(index\.html|styles\.css)$/,
   /^\/apps\/web\/src\/[A-Za-z0-9_-]+\.js$/,
-  /^\/packages\/(crypto-core|recovery|passkey-unlock|sync-client|receipts|agent-policy|agent-identity|inbox)\/src\/[A-Za-z0-9_-]+\.js$/,
+  /^\/packages\/(crypto-core|recovery|passkey-unlock|sync-client|receipts|agent-policy|agent-identity|inbox|mcp-bridge)\/src\/[A-Za-z0-9_-]+\.js$/,
+  /^\/packages\/bridge-link\/src\/(tab|session)\.js$/, // the browser half only; the Node proxy and server are never served
+  /^\/packages\/anomaly-engine\/src\/operations\.js$/, // mcp-bridge reads the operation table
 ];
 
 /** @returns {string|null} repo-relative file path for an allowed URL path, else null */
@@ -26,10 +28,10 @@ export function resolveAllowed(urlPath) {
 }
 
 /** @param {{workerOrigin?: string|null, root?: string}} [o] */
-export function createDevServer({ workerOrigin = null, root = REPO_ROOT } = {}) {
+export function createDevServer({ workerOrigin = null, root = REPO_ROOT, loopbackLink = false } = {}) {
   const origin = workerOrigin == null ? null : parseWorkerOrigin(workerOrigin);
   if (workerOrigin != null && origin === null) throw new Error('invalid WORKER_ORIGIN (need https origin, or http on loopback)');
-  const csp = buildCsp(origin);
+  const csp = buildCsp(origin, { loopbackLink });
   const baseHeaders = {
     'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
     'Cross-Origin-Opener-Policy': 'same-origin', 'Cache-Control': 'no-store',
@@ -44,7 +46,7 @@ export function createDevServer({ workerOrigin = null, root = REPO_ROOT } = {}) 
     if (rel === null) return send(404, 'not found');
     try {
       let body = await readFile(path.join(root, rel), 'utf8');
-      if (rel.endsWith('index.html')) body = body.split(WORKER_PLACEHOLDER).join(origin ?? '');
+      if (rel.endsWith('index.html')) body = body.split(` ${LINK_PLACEHOLDER}`).join(loopbackLink ? ` ${LINK_SRC}` : '').split(WORKER_PLACEHOLDER).join(origin ?? '');
       return send(200, body, { 'Content-Type': TYPES[path.extname(rel)] });
     } catch { return send(404, 'not found'); }
   });
@@ -52,6 +54,6 @@ export function createDevServer({ workerOrigin = null, root = REPO_ROOT } = {}) 
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 8080);
-  const server = createDevServer({ workerOrigin: process.env.WORKER_ORIGIN || null });
+  const server = createDevServer({ workerOrigin: process.env.WORKER_ORIGIN || null, loopbackLink: process.env.LOOPBACK_LINK === '1' });
   server.listen(port, HOST, () => console.log(`aegistor web dev server: http://localhost:${port}/ (bound to ${HOST})`));
 }

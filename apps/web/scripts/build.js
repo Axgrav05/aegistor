@@ -42,7 +42,7 @@ export function hashFiles(files) {
   return h.digest('hex').slice(0, 16);
 }
 
-export async function build({ outDir = path.join(WEB, 'dist') } = {}) {
+export async function build({ outDir = path.join(WEB, 'dist'), loopbackLink = false } = {}) {
   await rm(outDir, { recursive: true, force: true });
   const files = new Map(); // dist path -> Buffer|string
   const seen = new Set();
@@ -67,6 +67,7 @@ export async function build({ outDir = path.join(WEB, 'dist') } = {}) {
   }
 
   let html = await readFile(path.join(WEB, 'index.html'), 'utf8');
+  html = html.replace(' __LINK_SRC__', loopbackLink ? ' ws://127.0.0.1:*' : '');
   html = html.replace(" __WORKER_ORIGIN__;", ';').replace('content="__WORKER_ORIGIN__"', 'content="self"');
   if (html.includes('__WORKER_ORIGIN__')) throw new Error('worker origin placeholder left in index.html');
   files.set('index.html', html);
@@ -86,6 +87,6 @@ export async function build({ outDir = path.join(WEB, 'dist') } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const r = await build(process.argv[2] ? { outDir: path.resolve(process.argv[2]) } : {});
+  const r = await build({ ...(process.argv[2] ? { outDir: path.resolve(process.argv[2]) } : {}), loopbackLink: process.env.LOOPBACK_LINK === '1' });
   console.log(`built ${r.files.length} files -> ${r.outDir} (${r.cacheName})`);
 }

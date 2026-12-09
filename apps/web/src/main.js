@@ -7,6 +7,9 @@ import { parsePairFragment, stripFragment, PAIR_MESSAGES, messageFor, formatCoun
 import { STEPUP_MESSAGES, stepUpMessage, stepUpLeft, StepUpError } from './stepup.js';
 import { AGENT_TEMPLATES, GRANTABLE_SCOPES, AgentError } from './agents.js';
 import { registerServiceWorker, showUpdatePrompt } from './sw-register.js';
+import { createApprovals } from './approvals.js';
+import { createLinkHost } from './link.js';
+import { generatePairingSecret } from '../../../packages/bridge-link/src/session.js';
 
 // Pairing fragment: read it and strip it from the address bar/history IMMEDIATELY (before any await or render).
 const pairFrag = parsePairFragment(location.hash);
@@ -34,8 +37,33 @@ const app = createApp({
   rpId: location.hostname,
   onLocked: (info) => render(`Locked (${info.reason})${info.unsyncedChanges ? '; unsynced changes were discarded' : ''}.`),
 });
+// Agent approvals: a prompt nobody can see is a deny, and locking or hiding the tab denies everything pending.
+const approvalBox = el('div', { id: 'approval' });
+approvalBox.hidden = true;
+document.body.append(approvalBox);
+const agentInfo = (id) => { try { const a = app.agents().find((x) => x.agentId === id); return a ? { label: a.label, fingerprint: a.keyid.slice(0, 16) } : null; } catch { return null; } };
+const approvals = createApprovals({ isVisible: () => !document.hidden, describeAgent: agentInfo, onChange: () => renderApproval() });
+function renderApproval() {
+  const cur = approvals.current();
+  if (!cur) { approvalBox.hidden = true; approvalBox.replaceChildren(); return; }
+  const deny = el('button', { textContent: 'Deny', onclick: () => approvals.decide(cur.id, false) });
+  const approve = el('button', { textContent: 'Approve this one request', onclick: () => approvals.decide(cur.id, true) });
+  approvalBox.replaceChildren(
+    el('h2', { id: 'approval-title', textContent: cur.title }),
+    el('p', { textContent: `Agent "${cur.agentLabel || 'unknown'}", key ${cur.fingerprint || 'unknown'}. Request ${cur.requestId}.` }),
+    el('pre', { textContent: cur.lines.join('\n') }),
+    el('p', { textContent: cur.queued ? `${cur.queued} more waiting. Each needs its own answer.` : 'No answer in 30 seconds means Deny.' }),
+    deny, approve);
+  approvalBox.setAttribute('role', 'alertdialog');
+  approvalBox.setAttribute('aria-modal', 'true');
+  approvalBox.setAttribute('aria-labelledby', 'approval-title');
+  approvalBox.hidden = false;
+  deny.focus(); // the safe answer is the default; there is no Enter-to-approve
+}
+const linkHost = createLinkHost({ app, approvals, onStatus: (s, why) => { setStatus(s === 'connected' ? 'Agent link connected.' : s === 'closed' ? `Agent link closed${why ? ` (${why})` : ''}.` : 'Connecting to the agent proxy...'); } });
+
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => app.activity());
-document.addEventListener('visibilitychange', () => { if (document.hidden) app.lock('hidden'); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { approvals.cancelAll('hidden'); app.lock('hidden'); } });
 window.addEventListener('pagehide', () => app.lock('pagehide'));
 
 const show = (...nodes) => root.replaceChildren(...nodes);
@@ -217,6 +245,29 @@ function agentsView() {
     el('p', { textContent: 'Revoking blocks an agent on this device immediately. An agent that calls your server directly stays allowed until you set the key list below as your server\'s AGENT_KEYS secret and redeploy. Paste only PUBLIC keys; never a private key.' }),
     labeled('Server key list (AGENT_KEYS)', keysBox));
 }
+function linkView() {
+  const agentSel = el('select', { id: 'link-agent' });
+  for (const a of app.agents().filter((x) => x.status === 'active')) agentSel.append(el('option', { value: a.agentId, textContent: `${a.label} (key ${a.keyid.slice(0, 8)})` }));
+  const port = el('input', { id: 'link-port', placeholder: 'proxy port, e.g. 47615', inputMode: 'numeric' });
+  const codeBox = el('pre', { id: 'link-code', textContent: '' });
+  const out = el('p', { id: 'link-status', textContent: '' });
+  out.setAttribute('role', 'status');
+  let code = null;
+  const make = el('button', { textContent: 'New pairing code', onclick: () => { code = generatePairingSecret().code; codeBox.textContent = code; out.textContent = `Start the proxy with AEGISTOR_PAIR_CODE set to this code and AEGISTOR_APP_ORIGIN=${location.origin}, then enter the port it prints.`; } });
+  const connect = el('button', { textContent: 'Connect', onclick: async () => {
+    if (!code) { out.textContent = 'Create a pairing code first.'; return; }
+    connect.disabled = true;
+    try {
+      await linkHost.connect({ port: Number(port.value), code, agentId: agentSel.value });
+      out.textContent = 'Connected. Locking the app or hiding this tab disconnects the agent.';
+    } catch (e) { out.textContent = e?.code === 'CONNECT_FAILED' ? 'Could not connect. Check the port and the pairing code, and that this page was started with the agent link enabled.' : agentMessage(e) === 'Could not complete that. Nothing was changed.' ? (e?.message ?? 'Could not connect.') : agentMessage(e); }
+    finally { code = null; codeBox.textContent = ''; connect.disabled = false; }
+  } });
+  const disconnect = el('button', { textContent: 'Disconnect', onclick: () => { linkHost.disconnect('disconnected by you'); out.textContent = 'Disconnected.'; } });
+  return el('fieldset', {}, el('legend', { textContent: 'Agent link (this tab answers the agent)' }),
+    el('p', { textContent: 'The agent talks to a small local program, which talks to this tab. Your data never leaves this tab except as the answers you allow. Only one link at a time.' }),
+    labeled('Agent', agentSel), make, codeBox, labeled('Proxy port', port), connect, disconnect, out);
+}
 const agentMessage = (e) => (e instanceof StepUpError ? stepUpMessage(e) : e instanceof AgentError ? e.message : e?.code === 'FIRST_SYNC_UNVERIFIED' ? FIRST_SYNC_MESSAGE : e?.code === 'LOCKED' ? 'The app is locked.' : 'Could not complete that. Nothing was changed.');
 
 function mainView(note) {
@@ -261,6 +312,7 @@ function mainView(note) {
     el('fieldset', {}, el('legend', { textContent: 'Receipt' }), rtext, parse, rbox),
     ...(app.usingWorker ? [add_device, stepUpView()] : []),
     agentsView(),
+    linkView(),
     out, el('button', { textContent: 'Sync', onclick: async () => { try { await app.sync(); render('Synced.'); } catch (e) { out.replaceChildren(err(e)); } } }),
     el('button', { textContent: 'Lock', onclick: () => app.lock() }),
     ...(app.usingWorker ? [forgetButton()] : []));

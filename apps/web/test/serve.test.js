@@ -21,8 +21,11 @@ test('resolveAllowed: allowlist only, no traversal or other repo files', () => {
   assert.equal(resolveAllowed('/packages/agent-policy/src/index.js'), 'packages/agent-policy/src/index.js'); // agents.js imports it
   assert.equal(resolveAllowed('/packages/agent-identity/src/key.js'), 'packages/agent-identity/src/key.js'); // agents.js imports it
   assert.equal(resolveAllowed('/packages/inbox/src/index.js'), 'packages/inbox/src/index.js'); // inbox.js imports it
+  assert.equal(resolveAllowed('/packages/mcp-bridge/src/server.js'), 'packages/mcp-bridge/src/server.js'); // link.js imports the bridge
+  assert.equal(resolveAllowed('/packages/bridge-link/src/tab.js'), 'packages/bridge-link/src/tab.js');
+  assert.equal(resolveAllowed('/packages/anomaly-engine/src/operations.js'), 'packages/anomaly-engine/src/operations.js');
   for (const bad of ['/SECURITY.md', '/.docs/11-review-log.md', '/apps/web/package.json', '/apps/web/test/helpers.js', '/apps/web/src/../../../SECURITY.md',
-    '/packages/crypto-core/package.json', '/packages/agent-policy/package.json', '/packages/anomaly-engine/src/index.js', '/packages/mcp-bridge/src/server.js', '/apps/worker/src/index.js', '/packages/receipts/src/%2e%2e/x.js', '/apps/web/src/a.js/']) {
+    '/packages/crypto-core/package.json', '/packages/agent-policy/package.json', '/packages/anomaly-engine/src/index.js', '/packages/bridge-link/src/ws.js', '/packages/bridge-link/src/proxy.js', '/packages/bridge-link/src/cli.js', '/apps/worker/src/index.js', '/packages/receipts/src/%2e%2e/x.js', '/apps/web/src/a.js/']) {
     assert.equal(resolveAllowed(bad), null, bad);
   }
 });
@@ -65,4 +68,16 @@ test('serves JS modules from packages; 404 for disallowed; 405 for POST', async 
   assert.equal((await req(s, '/', 'POST')).status, 405);
   assert.equal((await req(s, '/', 'HEAD')).status, 200);
   s.close();
+});
+
+test('loopback agent link: CSP entry only when switched on, in the header and the meta tag alike', async () => {
+  for (const [on, expect] of [[false, false], [true, true]]) {
+    const s = await listen({ workerOrigin: 'https://w.example', loopbackLink: on });
+    const r = await req(s, '/');
+    s.close();
+    assert.equal(/ws:\/\/127\.0\.0\.1:\*/.test(r.headers['content-security-policy']), expect);
+    assert.equal(/ws:\/\/127\.0\.0\.1:\*/.test(r.body), expect);
+    assert.ok(!r.body.includes('__LINK_SRC__') && !r.body.includes('__WORKER_ORIGIN__'));
+    assert.match(r.body, /connect-src 'self'( ws:\/\/127\.0\.0\.1:\*)? https:\/\/w\.example;/);
+  }
 });

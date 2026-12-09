@@ -161,16 +161,21 @@ calls at "allow" or "deny"), specific, and honest about what they authorise.
 ## 9. Build order
 
 0. ~~Option E sealed inbox~~ done (agent to server only; the app opens, verifies, applies policy at ingest).
-1. Loopback transport: proxy, pairing, session encryption, Host/Origin checks, CSP entry. **Transport BUILT**
-   (`packages/bridge-link`, 16 tests over real sockets: wrong code, replay, reorder, tamper, reflection, DNS-rebinding Host,
-   foreign Origin, frame abuse, lockout after five failed pairings; CSP entry is opt-in via `buildCsp`). Still to do: the app
-   pairing screen and bridge construction on connect, and a check in real browsers (mixed-content rules for `ws://127.0.0.1`
-   from an https page differ by browser). Acceptance: another local process or a web page cannot drive the tab; replayed and
-   reordered messages are rejected.
-2. Approval modal wired to `approve` and `stepup`, using the `display` block. Acceptance: hostile text renders inert;
-   timeout and tab-hidden both deny.
+1. Loopback transport: proxy, pairing, session encryption, Host/Origin checks, CSP entry. **BUILT** (`packages/bridge-link`,
+   16 tests over real sockets: wrong code, replay, reorder, tamper, reflection, DNS-rebinding Host, foreign Origin, frame
+   abuse, lockout after five failed pairings). The app side is wired: `apps/web/src/link.js` builds the real bridge over the
+   real vault and answers the proxy; a pairing panel in `main.js` creates the code and connects. The CSP entry is off unless
+   the page is served or built with `LOOPBACK_LINK=1`. The bridge core was made browser-safe (no `node:` imports; a tested
+   pure-JS SHA-256/HMAC replaces `node:crypto`). Agent calls do not count as user activity, so an agent cannot keep the app
+   unlocked. **Not verified in any real browser**: Safari and Firefox treat `ws://127.0.0.1` from an https page differently.
+2. Approval modal wired to `approve` and `stepup`, using the `display` block. **BUILT as logic + glue**
+   (`apps/web/src/approvals.js`, tested: hostile text clipped and shown as text, one prompt at a time, a click only decides
+   the prompt it was shown for, timeout / hidden tab / lock / full queue all deny, late answers do nothing). The overlay in
+   `main.js` is untested DOM glue. Acceptance still to check by hand in a real browser: hostile text renders inert; the
+   safe answer has focus.
 3. ~~Request-bound step-up~~ done (see section 6).
-4. Prompt-fatigue limits and notice.
+4. Prompt-fatigue limits and notice. Limits **BUILT** (daily cap per agent, no batching, queue cap; in `approvals.js`).
+   The out-of-tab notice is still to build.
 5. Recovery-kit rollback pin.
 6. Real-browser and real-authenticator verification (Chrome, Safari, Firefox, hardware key), then an external review or
    penetration test before any claim of readiness.

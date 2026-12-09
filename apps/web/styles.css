@@ -19,3 +19,6 @@ pre { padding: .75rem; border: 1px solid var(--line); white-space: pre-wrap; wor
 .error { color: var(--err); background: var(--err-bg); border-left: .4rem solid var(--err); padding: .5rem .75rem; font-weight: bold; }
 select { display: block; width: 100%; min-height: 44px; margin: .5rem 0; padding: .5rem .75rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: .4rem; }
 .status:not(:empty) { max-width: 36rem; margin: 0 auto 1rem; padding: .5rem .75rem; border-left: .4rem solid var(--accent); background: var(--bg); }
+#approval { position: fixed; inset: 0; z-index: 10; overflow: auto; padding: 1rem; background: var(--bg); }
+#approval[hidden] { display: none; }
+#approval > * { max-width: 36rem; margin-left: auto; margin-right: auto; }
